@@ -86,7 +86,7 @@ class SegmentPanel(QWidget):
         self._mask_art_id: str | None = None
 
         root = QVBoxLayout(self)
-        self.header = QLabel("未绑定数据集")
+        self.header = QLabel()
         self.header.setWordWrap(True)
         root.addWidget(self.header)
 
@@ -100,7 +100,17 @@ class SegmentPanel(QWidget):
         root.addWidget(self.stats)
         root.addStretch(1)
 
+        self._show_unbound_hint()
         self._set_enabled(False)
+
+    def _show_unbound_hint(self) -> None:
+        """Explain the greyed-out state instead of just saying "unbound"."""
+        self.header.setText(
+            "<b>未绑定数据集</b><br/>"
+            "<span style='color:#666'>在左侧资源树 <b>双击</b> 一个数据集行"
+            "（如 02401）打开影像，面板会自动启用。"
+            "只单击选中不算打开。</span>"
+        )
 
     # ------------------------------------------------------------- building
     def _build_similarity_box(self) -> QGroupBox:
@@ -284,7 +294,7 @@ class SegmentPanel(QWidget):
         self._view = None
         self._ref = self._sim = self._mask = self._labels = None
         self._roiset = None
-        self.header.setText("未绑定数据集")
+        self._show_unbound_hint()
         self.table.setRowCount(0)
         self.stats.setText("—")
         self._set_enabled(False)
