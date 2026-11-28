@@ -99,8 +99,8 @@ if IS_MAC:
         info_plist={
             "CFBundleName": "PHS Studio",
             "CFBundleDisplayName": "PHS Studio",
-            "CFBundleShortVersionString": "1.0.5",
-            "CFBundleVersion": "1.0.5",
+            "CFBundleShortVersionString": "1.0.6",
+            "CFBundleVersion": "1.0.6",
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "11.0",
         },

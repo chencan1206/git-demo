@@ -132,6 +132,37 @@ def test_read_geotiff_normalizes_band_axis(tmp_path: Path, band_first: bool) -> 
     np.testing.assert_allclose(spec.wavelength_nm, np.linspace(400, 950, 3))
 
 
+def test_read_geotiff_multipage_band_axis_is_not_smallest(tmp_path: Path) -> None:
+    """Regression: the spectral axis is detected even when the band count is
+    *not* the smallest dimension (e.g. a 204 × 48 × 352 push-broom stack).
+
+    A purely linear test cube can't exercise this — every axis would look
+    equally smooth — so we build a realistic one: a smooth spectrum multiplied
+    by an edge-containing spatial mask plus noise.
+    """
+    tifffile = pytest.importorskip("tifffile")
+    rng = np.random.default_rng(1)
+    h, w, b = 30, 50, 40  # b=40 sits between h and w, so it is not the smallest
+    yy, xx = np.mgrid[0:h, 0:w]
+    band = np.arange(b)
+    spectrum = (
+        np.exp(-((band - 12) / 6) ** 2) + 0.6 * np.exp(-((band - 30) / 8) ** 2) + 0.3
+    ).astype(np.float32)
+    mask = ((np.sin(yy / 3) * np.cos(xx / 4) + 0.8) > 0.6).astype(np.float32)
+    cube = mask[:, :, None] * spectrum[None, None, :]
+    cube += rng.normal(0, 0.02, cube.shape).astype(np.float32)
+
+    stored = np.moveaxis(cube, -1, 0)  # (b, h, w) → b pages of h×w
+    path = tmp_path / "scene_multipage.tif"
+    tifffile.imwrite(path, stored, photometric="minisblack")
+
+    loaded, spec = read(path)
+
+    assert loaded.dtype == np.float32
+    np.testing.assert_allclose(loaded, cube, atol=1e-4)
+    assert spec.shape == cube.shape
+
+
 def test_read_geotiff_single_band(tmp_path: Path) -> None:
     tifffile = pytest.importorskip("tifffile")
     image = np.arange(42, dtype=np.float32).reshape(6, 7) / 100

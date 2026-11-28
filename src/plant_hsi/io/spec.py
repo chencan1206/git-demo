@@ -453,6 +453,51 @@ def _read_geotiff(path: Path) -> tuple[np.ndarray, DatasetSpec]:
     return reader(0, shape[0]).astype(np.float32, copy=False), spec
 
 
+def _detect_band_axis(arr: np.ndarray) -> int:
+    """Guess which axis of a 3-D array is the spectral (band) axis.
+
+    Shape alone is unreliable: a push-broom stack like ``(204, 48, 352)`` has
+    the band count (204) *between* the two spatial dims, so "smallest axis =
+    band" fails. Spectra vary smoothly with wavelength, while a spatial profile
+    cuts across object/background edges — so the band axis is the one whose
+    mean profile (averaged over the other two axes) is the smoothest. We score
+    on a coarsely subsampled view to keep this O(sub-sampled) even for a 10 GB
+    cube.
+    """
+    h, w, b = arr.shape
+    sy = max(1, h // 64)
+    sx = max(1, w // 64)
+    sb = max(1, b // 64)
+    sub = np.asarray(arr[::sy, ::sx, ::sb], dtype=np.float32)
+    # Score each axis by the lag-1 autocorrelation of its mean profile: a
+    # spectral profile changes smoothly from one band to the next (corr ≈ 1),
+    # whereas a spatial profile crosses object/background edges (corr lower).
+    scores: list[float] = []
+    for ax in range(3):
+        profile = sub.mean(axis=tuple(i for i in range(3) if i != ax))
+        if profile.size < 2:
+            scores.append(-1.0)
+            continue
+        x = profile[:-1]
+        y = profile[1:]
+        x_std = float(x.std())
+        y_std = float(y.std())
+        if x_std < 1e-9 or y_std < 1e-9:
+            scores.append(1.0)  # constant profile → perfectly smooth
+        else:
+            scores.append(float(np.corrcoef(x, y)[0, 1]))
+    band = int(np.argmax(scores))
+    # Only treat axes as tied when their correlations are essentially identical
+    # (perfectly linear / constant test data, corr ≡ 1.0). A real spectral axis
+    # beats a smooth spatial axis by more than float noise, so a loose margin
+    # here would wrongly hand the win to the smallest spatial dimension.
+    best = scores[band]
+    candidates = [i for i, s in enumerate(scores) if s >= best - 1e-6]
+    if len(candidates) > 1:
+        band = min(candidates, key=lambda i: arr.shape[i])
+    return band
+
+
 def _open_geotiff_stream(
     path: Path,
 ) -> tuple[DatasetSpec, Callable[[int, int], np.ndarray], tuple[int, int, int]]:
@@ -468,7 +513,7 @@ def _open_geotiff_stream(
     # tifffile returns whatever layout was stored. We accept:
     #   (H, W)     → single-band
     #   (H, W, B)  → bands last (tifffile default for multi-band write)
-    #   (B, H, W)  → bands first (GDAL-style, rare but possible)
+    #   (B, H, W)  → bands first (multi-page stack, or GDAL-style)
     if arr.ndim == 2:
         h, w = arr.shape
         b = 1
@@ -478,19 +523,24 @@ def _open_geotiff_stream(
 
         reader: Callable[[int, int], np.ndarray] = _reader2
     elif arr.ndim == 3:
-        s0, s1, s2 = arr.shape
-        # Heuristic: band count is almost always the smallest axis when we
-        # have many more spatial pixels than bands. If axis-0 is the
-        # smallest and strictly smaller than the others, treat it as band.
-        if s0 < s1 and s0 < s2:
-            b, h, w = s0, s1, s2
+        band_axis = _detect_band_axis(arr)
+        if band_axis == 0:
+            b, h, w = arr.shape
 
             def _reader_first(y0: int, y1: int) -> np.ndarray:
                 return np.moveaxis(np.asarray(arr[:, y0:y1, :]), 0, -1)
 
             reader = _reader_first
+        elif band_axis == 1:
+            # (H, B, W) — rare; transpose middle axis to the end.
+            h, b, w = arr.shape
+
+            def _reader_mid(y0: int, y1: int) -> np.ndarray:
+                return np.moveaxis(np.asarray(arr[y0:y1, :, :]), 1, -1)
+
+            reader = _reader_mid
         else:
-            h, w, b = s0, s1, s2
+            h, w, b = arr.shape
 
             def _reader_last(y0: int, y1: int) -> np.ndarray:
                 return np.asarray(arr[y0:y1])
