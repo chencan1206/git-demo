@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shutil
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -307,6 +308,44 @@ class Project:
         the user to confirm before deleting (or suggest cascade)."""
         dep = self.dependents_of(art_id)
         return (len(dep) == 0, dep)
+
+    def delete_artifact(self, art_id: str, cascade: bool = False) -> list[ArtifactRef]:
+        """Remove an artifact (and, with ``cascade``, everything downstream).
+
+        Files are only unlinked when no surviving artifact points at the same
+        URI, so deleting a CUBE never takes the source RAW file with it.
+        Runs are kept on purpose: they are the project's audit trail.
+        """
+        if self.get_artifact(art_id) is None:
+            raise ValueError(f"unknown artifact: {art_id}")
+
+        victims: list[ArtifactRef] = []
+        queue = [art_id]
+        seen: set[str] = set()
+        while queue:
+            aid = queue.pop()
+            if aid in seen:
+                continue
+            seen.add(aid)
+            art = self.get_artifact(aid)
+            if art is None:
+                continue
+            victims.append(art)
+            if cascade:
+                queue.extend(d.id for d in self.dependents_of(aid))
+
+        survivors = {a.uri for a in self.list_artifacts() if a.id not in seen}
+        for art in victims:
+            self.db.delete_artifact(art.id)
+            if art.uri in survivors:
+                continue
+            path = art.resolve(self.root)
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            elif path.exists():
+                with contextlib.suppress(OSError):
+                    path.unlink()
+        return victims
 
     # --------------------------------------------------------- private helpers
     def _write_json(self) -> None:

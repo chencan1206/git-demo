@@ -19,8 +19,12 @@ from PySide6.QtWidgets import (
     QDialog,
     QDockWidget,
     QFileDialog,
+    QHBoxLayout,
+    QHeaderView,
     QMainWindow,
+    QMenu,
     QMessageBox,
+    QPushButton,
     QSplitter,
     QStatusBar,
     QTabWidget,
@@ -157,6 +161,12 @@ class MainWindow(QMainWindow):
         a_open_view.setShortcut("Ctrl+Shift+O")
         a_open_view.triggered.connect(self._open_selected_dataset)
         m_data.addAction(a_open_view)
+        a_delete = QAction("&Delete Selected Dataset…", self)
+        a_delete.setShortcut(QKeySequence.StandardKey.Delete)
+        a_delete.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        a_delete.triggered.connect(self._on_delete_selected)
+        m_data.addAction(a_delete)
+        self._delete_action = a_delete
 
         m_seg = mb.addMenu("&Segment")
         a_save_mask = QAction("&Save Mask", self)
@@ -210,12 +220,33 @@ class MainWindow(QMainWindow):
         splitter.setHandleWidth(7)
         layout.addWidget(splitter)
 
+        tree_host = QWidget()
+        tree_layout = QVBoxLayout(tree_host)
+        tree_layout.setContentsMargins(0, 0, 0, 0)
+        tree_layout.setSpacing(2)
+
+        bar = QHBoxLayout()
+        bar.setContentsMargins(4, 4, 4, 0)
+        self.btn_open_sel = QPushButton("打开影像")
+        self.btn_open_sel.setToolTip("打开选中的数据集（等同于双击左侧行）")
+        self.btn_open_sel.clicked.connect(self._open_selected_dataset)
+        self.btn_delete_sel = QPushButton("删除数据…")
+        self.btn_delete_sel.setToolTip("删除选中的数据集及其文件；有下游产物时会先询问")
+        self.btn_delete_sel.clicked.connect(self._on_delete_selected)
+        bar.addWidget(self.btn_open_sel)
+        bar.addWidget(self.btn_delete_sel)
+        bar.addStretch(1)
+        tree_layout.addLayout(bar)
+
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Resource", "Kind", "Size"])
         self.tree.setRootIsDecorated(True)
         self.tree.itemDoubleClicked.connect(lambda i, _: self._open_dataset_for_item(i))
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._on_tree_context_menu)
         self.tree.setMinimumHeight(80)
-        splitter.addWidget(self.tree)
+        tree_layout.addWidget(self.tree)
+        splitter.addWidget(tree_host)
 
         self.tabs = QTabWidget()
         self.tabs.setTabsClosable(True)
@@ -430,20 +461,32 @@ class MainWindow(QMainWindow):
             return
         self._open_dataset_for_item(items[0])
 
+    def _artifact_id_for_item(self, item: QTreeWidgetItem) -> str | None:
+        """Return the artifact id stored on a row, or on its nearest ancestor."""
+        art_id = item.data(0, Qt.ItemDataRole.UserRole)
+        parent = item.parent()
+        while not art_id and parent is not None:
+            art_id = parent.data(0, Qt.ItemDataRole.UserRole)
+            parent = parent.parent()
+        return art_id or None
+
     def _open_dataset_for_item(self, item: QTreeWidgetItem) -> None:
+        # Any exception raised here would otherwise die silently inside the Qt
+        # event loop of a windowed (console-less) build — the user just sees
+        # "double click does nothing". Surface it as a dialog instead.
+        try:
+            self._open_dataset_impl(item)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(
+                self,
+                "打开失败",
+                f"{item.text(0)}\n\n{type(exc).__name__}: {exc}",
+            )
+
+    def _open_dataset_impl(self, item: QTreeWidgetItem) -> None:
         if self._project is None:
             return
-        # Walk upward until we find a QTreeWidgetItem that holds an artifact ID
-        # (items carry the ID in their `data(Qt.UserRole, 0)` when populated from DB).
-        art_id = item.data(0, Qt.ItemDataRole.UserRole)
-        if not art_id:
-            # Try the next ancestor (resource-tree items have IDs attached to artifact rows)
-            parent = item.parent()
-            while parent is not None:
-                art_id = parent.data(0, Qt.ItemDataRole.UserRole)
-                if art_id:
-                    break
-                parent = parent.parent()
+        art_id = self._artifact_id_for_item(item)
         if not art_id:
             QMessageBox.information(self, "Open", "Not a dataset row.")
             return
@@ -466,12 +509,104 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(view, art.name)
         self.tabs.setCurrentWidget(view)
         self._bind_panel(view)
-        self.statusBar().showMessage(
-            f"Viewing {art.name}  ({art.shape if hasattr(art, 'shape') else cube.shape})"
-        )
+        self.statusBar().showMessage(f"Viewing {art.name}  ({cube.shape})")
 
     def _on_tab_changed(self, _: int) -> None:
         self._bind_panel(self.tabs.currentWidget())
+
+    # ------------------------------------------------------------- deletion
+    def _on_tree_context_menu(self, pos: QPoint) -> None:
+        item = self.tree.itemAt(pos)
+        if item is None:
+            return
+        self.tree.setCurrentItem(item)
+        art_id = self._artifact_id_for_item(item)
+        menu = QMenu(self)
+        act_open = menu.addAction("打开影像")
+        act_open.setEnabled(art_id is not None)
+        act_delete = menu.addAction("删除数据…")
+        act_delete.setEnabled(art_id is not None)
+        chosen = menu.exec(self.tree.viewport().mapToGlobal(pos))
+        if chosen is act_open:
+            self._open_dataset_for_item(item)
+        elif chosen is act_delete and art_id is not None:
+            self._delete_artifact(art_id)
+
+    def _on_delete_selected(self) -> None:
+        items = self.tree.selectedItems()
+        if not items:
+            QMessageBox.information(self, "删除数据", "先在左侧选中一个数据集。")
+            return
+        art_id = self._artifact_id_for_item(items[0])
+        if art_id is None:
+            QMessageBox.information(self, "删除数据", "这一行不是可删除的产物。")
+            return
+        self._delete_artifact(art_id)
+
+    def _delete_artifact(self, art_id: str) -> None:
+        """Confirm and delete one artifact, optionally with its dependents."""
+        if self._project is None:
+            return
+        prj = self._project
+        art = prj.get_artifact(art_id)
+        if art is None:
+            return
+        can, deps = prj.can_delete(art_id)
+        proceed, cascade = self._confirm_delete(art, can, deps)
+        if not proceed:
+            return
+
+        try:
+            deleted = prj.delete_artifact(art_id, cascade=cascade)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "删除失败", f"{type(exc).__name__}: {exc}")
+            return
+
+        gone = {a.id for a in deleted}
+        for aid in list(self._open_views):
+            if aid in gone:
+                view = self._open_views.pop(aid)
+                self._view_wl.pop(aid, None)
+                idx = self.tabs.indexOf(view)
+                if idx >= 0:
+                    self.tabs.removeTab(idx)
+                view.setParent(None)
+                view.deleteLater()
+        self._bind_panel(self.tabs.currentWidget())
+        self._refresh_resource_tree()
+        self.statusBar().showMessage(f"已删除 {len(deleted)} 个产物。")
+
+    def _confirm_delete(
+        self, art: ArtifactRef, can: bool, deps: list[ArtifactRef]
+    ) -> tuple[bool, bool]:
+        """Ask the user. Returns ``(proceed, cascade)``."""
+        if can:
+            box = QMessageBox(
+                QMessageBox.Icon.Question,
+                "删除数据",
+                f"删除“{art.name}”？\n\n文件会从项目目录移除，无法撤销。",
+                parent=self,
+            )
+            box.addButton("删除", QMessageBox.ButtonRole.DestructiveRole)
+            cancel = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            return box.clickedButton() is not cancel, False
+
+        names = "\n".join(f"· {d.name}（{d.kind.value}）" for d in deps[:10])
+        more = f"\n… 另有 {len(deps) - 10} 个" if len(deps) > 10 else ""
+        box = QMessageBox(
+            QMessageBox.Icon.Warning,
+            "删除数据",
+            f"“{art.name}”还被 {len(deps)} 个下游产物使用：\n{names}{more}\n\n"
+            "只能连同它们一起删除，否则下游会失去输入。",
+            parent=self,
+        )
+        cascade_btn = box.addButton(
+            f"删除全部 {len(deps) + 1} 个", QMessageBox.ButtonRole.DestructiveRole
+        )
+        box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        return box.clickedButton() is cascade_btn, True
 
     def _bind_panel(self, widget: QWidget | None) -> None:
         """Point the per-image panels at whichever view is in front."""
@@ -526,6 +661,12 @@ class MainWindow(QMainWindow):
 
     def _refresh_resource_tree(self) -> None:
         self.tree.clear()
+        header = self.tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+        header.resizeSection(2, 90)
         if self._project is None:
             root = QTreeWidgetItem(self.tree, ["(no project open)", "", ""])
             root.setFlags(root.flags() & ~Qt.ItemFlag.ItemIsSelectable)
@@ -549,6 +690,7 @@ class MainWindow(QMainWindow):
                 parent = project_item
             item = QTreeWidgetItem(parent, [row.name, row.kind.value, _fmt_size(row.size)])
             item.setData(0, Qt.ItemDataRole.UserRole, row.id)
+            item.setToolTip(0, row.name)
 
         for run in prj.list_runs():
             QTreeWidgetItem(runs_item, [run.id, run.step, run.status.value])

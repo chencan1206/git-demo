@@ -122,3 +122,7 @@ class MetaStore:
             (f'%"{art_id}"%',),
         )
         return [dict(r) for r in cur.fetchall()]
+
+    def delete_artifact(self, art_id: str) -> None:
+        self._conn.execute("DELETE FROM artifacts WHERE id=?", (art_id,))
+        self._conn.commit()
