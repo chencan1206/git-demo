@@ -12,6 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 pytest.importorskip("zarr")
 
+from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from plant_hsi.core.artifact import ArtifactKind, ArtifactRef  # noqa: E402
@@ -53,6 +54,33 @@ def _find_cube_item(window: MainWindow) -> object:
     datasets = project_item.child(0)
     assert datasets.childCount() == 1
     return datasets.child(0)
+
+
+def test_central_tree_and_tabs_are_resizable(qapp: QApplication, tmp_path) -> None:
+    """The tree / image-tab split must be a draggable vertical splitter."""
+    prj, _ = _demo_project(tmp_path)
+    window = MainWindow()
+    try:
+        window._project = prj
+        window._refresh_resource_tree()
+        window.resize(1200, 820)
+        window.show()
+        qapp.processEvents()
+
+        splitter = window.main_splitter
+        assert splitter.count() == 2
+        assert splitter.orientation() == Qt.Orientation.Vertical
+        assert splitter.childrenCollapsible() is False
+        top, bottom = splitter.sizes()
+        assert top > 0 and bottom > 0
+
+        # Dragging the handle must be able to grow either side.
+        splitter.setSizes([top + 120, max(1, bottom - 120)])
+        qapp.processEvents()
+        assert splitter.sizes()[0] > top
+        window.close()
+    finally:
+        prj.close()
 
 
 def test_main_window_smoke_with_project(qapp: QApplication, tmp_path) -> None:

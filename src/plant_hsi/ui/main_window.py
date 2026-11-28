@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QMainWindow,
     QMessageBox,
+    QSplitter,
     QStatusBar,
     QTabWidget,
     QTreeWidget,
@@ -199,18 +200,34 @@ class MainWindow(QMainWindow):
         central = QWidget()
         self.setCentralWidget(central)
         layout = QVBoxLayout(central)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        # Resource tree on top, image tabs below. A splitter lets the user drag
+        # the divider so a long artifact list or a tall image can take the
+        # space it needs instead of a fixed 1:2 ratio.
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(7)
+        layout.addWidget(splitter)
 
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Resource", "Kind", "Size"])
         self.tree.setRootIsDecorated(True)
         self.tree.itemDoubleClicked.connect(lambda i, _: self._open_dataset_for_item(i))
-        layout.addWidget(self.tree, stretch=1)
+        self.tree.setMinimumHeight(80)
+        splitter.addWidget(self.tree)
 
         self.tabs = QTabWidget()
         self.tabs.setTabsClosable(True)
         self.tabs.tabCloseRequested.connect(self._close_tab)
         self.tabs.currentChanged.connect(self._on_tab_changed)
-        layout.addWidget(self.tabs, stretch=2)
+        self.tabs.setMinimumHeight(200)
+        splitter.addWidget(self.tabs)
+
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 2)
+        splitter.setSizes([260, 540])  # start near the old 1:2 look
+        self.main_splitter = splitter
 
     def _register_dock(self, dock: QDockWidget, key: str) -> None:
         """挂到 View 菜单 + 记住它的切换动作。
