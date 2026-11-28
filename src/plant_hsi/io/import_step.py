@@ -8,7 +8,12 @@ import numpy as np
 
 from plant_hsi.core.artifact import ArtifactKind, ArtifactRef
 from plant_hsi.core.registry import Step
-from plant_hsi.io.spec import open_stream, write_zarr_stream
+from plant_hsi.io.spec import (
+    apply_wavelength_override,
+    open_stream,
+    wavelength_from_start_step,
+    write_zarr_stream,
+)
 
 
 class ImportDatasetStep(Step):
@@ -18,8 +23,12 @@ class ImportDatasetStep(Step):
         * Exactly one ``RAW`` artifact whose ``uri`` points to the source file.
 
     Params:
-        ``wavelength_nm`` (optional, list[float]): override wavelengths when
-        the source carries none (common with the Zenodo Javidan dump).
+        ``wavelength_nm`` (optional, list[float]): explicit per-band list.
+        ``wavelength_start_nm`` / ``wavelength_step_nm`` (optional, float):
+        start wavelength and constant band spacing; expanded to one value per
+        band using the imported cube's actual band count. This is what the
+        GUI import dialog sends, since the dialog cannot know the band count
+        of every file in a batch.
     """
 
     name = "io.import_dataset"
@@ -45,6 +54,22 @@ class ImportDatasetStep(Step):
         # memory-mapped, so a 10 GB cube never has to be fully resident.
         stream = open_stream(src, wavelength_nm=wl_override)
         spec = stream.spec
+
+        # Start + step is expanded per file, so a batch whose files disagree on
+        # band count still gets one consistent spectral range.
+        start_nm = params.get("wavelength_start_nm")
+        step_nm = params.get("wavelength_step_nm")
+        if wl_override is None and start_nm is not None and step_nm is not None:
+            n_bands = int(stream.shape[2])
+            apply_wavelength_override(
+                spec,
+                n_bands,
+                wavelength_from_start_step(float(start_nm), float(step_nm), n_bands),
+            )
+            spec.notes = (
+                f"{spec.notes} wavelengths set on import: start {float(start_nm):g} nm, "
+                f"step {float(step_nm):g} nm;"
+            ).strip()
 
         # Write Zarr workspace + JSON side-by-side with the output artifact.
         zarr_dir = out_dir / f"{src.stem}.zarr"

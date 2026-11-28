@@ -101,11 +101,11 @@ def read(
     else:
         raise ValueError(f"unsupported extension: {suf}")
 
-    _apply_wavelength_override(spec, cube.shape[2], wavelength_nm)
+    apply_wavelength_override(spec, cube.shape[2], wavelength_nm)
     return cube.astype(np.float32, copy=False), spec
 
 
-def _apply_wavelength_override(
+def apply_wavelength_override(
     spec: DatasetSpec, n_bands: int, wavelength_nm: list[float] | None
 ) -> None:
     """Apply an explicit wavelength list, and fall back to a 400–950 nm guess
@@ -172,6 +172,23 @@ def guess_wavelength_from_range(start_nm: float, end_nm: float, n_bands: int) ->
     return list(np.linspace(start_nm, end_nm, n_bands))
 
 
+def wavelength_from_start_step(
+    start_nm: float, step_nm: float, n_bands: int
+) -> list[float]:
+    """Per-band centre wavelengths from a start value and a constant step.
+
+    Sensors are usually specified as "starts at X nm, Y nm per band", so this
+    is the form the import dialog collects. Kept separate from
+    :func:`guess_wavelength_from_range` because a fixed step does not rescale
+    when the band count differs from what the user expected.
+    """
+    if n_bands <= 0:
+        raise ValueError(f"n_bands must be positive, got {n_bands}")
+    if step_nm <= 0:
+        raise ValueError(f"step_nm must be positive, got {step_nm}")
+    return [float(start_nm + step_nm * i) for i in range(n_bands)]
+
+
 # ------------------------------------------------------------- block streaming
 
 
@@ -215,7 +232,7 @@ def open_stream(path: str | Path, wavelength_nm: list[float] | None = None) -> C
     else:
         raise ValueError(f"unsupported extension: {suf}")
 
-    _apply_wavelength_override(stream.spec, stream.shape[2], wavelength_nm)
+    apply_wavelength_override(stream.spec, stream.shape[2], wavelength_nm)
     return stream
 
 

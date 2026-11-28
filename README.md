@@ -93,8 +93,9 @@ wheel 的运行时依赖已包含在 `dependencies` 中；只有 PyTorch 是可�
 ## 2. 第一次使用（冒烟路径）
 
 1. **File → New Project…** 选择空目录，填写项目名。
-2. **Data → Import RAW Dataset…** 选择 `.mat` / `.hdr` / `.tif`。缺少波长时，导入对话框
-   会要求确认（Zenodo 番茄数据为 400–950 nm、550 波段、1 nm 间隔）。
+2. **Data → Import RAW Dataset…** 选择 `.mat` / `.hdr` / `.tif`。选完文件会弹出波长设置
+   对话框：默认沿用文件自带波长（无则按 400–950 nm 均分），也可填起始波长与波段间隔
+   覆盖（Zenodo 番茄数据为 400–950 nm、550 波段、1 nm 间隔）。
 3. 左侧资源树双击 CUBE，打开假彩色视图；右侧“分割 / Segmentation”面板可设置 RA/DE
    指数、阈值算法（Otsu/ISODATA/K-means/GMM/Li/MinError）、形态学与连通域，运行后保存掩膜。
 4. “提取 ROI”生成 ROI 均值谱，联动到“光谱预处理”和“建模与报告”面板。

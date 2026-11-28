@@ -12,10 +12,11 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QAction, QKeySequence, QScreen
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QDockWidget,
     QFileDialog,
     QMainWindow,
@@ -35,6 +36,29 @@ from plant_hsi.ui.hsi_view import HsiImageView
 from plant_hsi.ui.model_panel import ModelingPanel
 from plant_hsi.ui.preprocess_panel import PreprocessPanel
 from plant_hsi.ui.segment_panel import SegmentPanel
+from plant_hsi.ui.wavelength_dialog import WavelengthDialog
+
+# Above this size the band-count probe would have to read a lot of the file
+# just to fill in a preview label, so the dialog falls back to "auto".
+_PROBE_MAX_BYTES = 512 << 20
+
+
+def _probe_band_count(path: Path) -> int | None:
+    """Cheaply read a cube's band count so the import dialog can preview it.
+
+    Returns ``None`` when the format or file size makes the probe expensive or
+    impossible; the import itself works out the band count either way.
+    """
+    if path.suffix.lower() not in {".tif", ".tiff", ".hdr", ".raw", ".bil", ".bsq"}:
+        return None
+    try:
+        if path.stat().st_size > _PROBE_MAX_BYTES:
+            return None
+        from plant_hsi.io.spec import open_stream
+
+        return int(open_stream(path).shape[2])
+    except Exception:  # noqa: BLE001 — a preview hint must never block import
+        return None
 
 
 class MainWindow(QMainWindow):
@@ -314,16 +338,32 @@ class MainWindow(QMainWindow):
         )
         if not files:
             return
+
+        wl_params: dict[str, Any] = {}
+        dialog = WavelengthDialog(
+            self,
+            band_count=_probe_band_count(Path(files[0])),
+            file_count=len(files),
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        wl = dialog.values()
+        if wl is not None:
+            wl_params = {"wavelength_start_nm": wl[0], "wavelength_step_nm": wl[1]}
+
         imported = 0
         for f in files:
             try:
-                imported += self._import_one_file(Path(f))
+                imported += self._import_one_file(Path(f), wl_params)
             except Exception as exc:  # noqa: BLE001
                 QMessageBox.critical(self, "Import failed", f"{f}\n{exc}")
         self._refresh_resource_tree()
-        self.statusBar().showMessage(f"Imported {imported} new dataset(s).")
+        msg = f"Imported {imported} new dataset(s)."
+        if wl is not None:
+            msg += f" Wavelengths: start {wl[0]:g} nm, step {wl[1]:g} nm."
+        self.statusBar().showMessage(msg)
 
-    def _import_one_file(self, src: Path) -> int:
+    def _import_one_file(self, src: Path, wl_params: dict[str, Any] | None = None) -> int:
         """Copy the raw file into the project + run `io.import_dataset`.
 
         Returns 1 if a new CUBE artifact was produced, 0 if the file was
@@ -359,7 +399,7 @@ class MainWindow(QMainWindow):
             prj.add_artifact(existing)
 
         # 3) Run import_dataset step
-        result = prj.run_step("io.import_dataset", [existing])
+        result = prj.run_step("io.import_dataset", [existing], params=wl_params or None)
         if result.skipped:
             return 0
         if not result.ok:
