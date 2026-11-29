@@ -26,11 +26,6 @@ ROWS, COLS, BANDS = 40, 50, 60
 WL = [400.0 + 5.0 * i for i in range(BANDS)]
 
 
-@pytest.fixture(scope="session")
-def qapp() -> QApplication:
-    return QApplication.instance() or QApplication([])
-
-
 # --------------------------------------------------------------------- fixtures
 def _synthetic_cube() -> np.ndarray:
     """Two bright rectangles on a dim background, spectrally distinct."""

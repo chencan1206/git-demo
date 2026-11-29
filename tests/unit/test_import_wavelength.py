@@ -99,14 +99,6 @@ def test_import_step_without_wavelength_params_keeps_default_guess(tmp_path) -> 
 # ------------------------------------------------------------------- dialog
 
 
-@pytest.fixture(scope="module")
-def qapp():  # noqa: ANN201 — QApplication
-    pytest.importorskip("PySide6")
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
-
-
 def test_dialog_defaults_to_not_overriding(qapp) -> None:  # noqa: ANN001
     from plant_hsi.ui.wavelength_dialog import WavelengthDialog
 

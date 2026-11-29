@@ -20,11 +20,6 @@ ROWS, BANDS = 6, 80
 WL = [400.0 + 5.0 * i for i in range(BANDS)]
 
 
-@pytest.fixture(scope="session")
-def qapp() -> QApplication:
-    return QApplication.instance() or QApplication([])
-
-
 def _spectra() -> np.ndarray:
     rng = np.random.default_rng(0)
     base = np.linspace(0.2, 0.8, BANDS, dtype=np.float32)

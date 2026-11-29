@@ -15,6 +15,46 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 
+# Qt allows exactly one QApplication per process, and it has to outlive every
+# widget it created. Holding a single module-level reference for the whole
+# session stops per-file fixtures from destroying and re-creating it, which
+# makes the interpreter segfault on exit (pytest returns 139).
+_QAPP = None
+
+
+@pytest.fixture(scope="session")
+def qapp():  # noqa: ANN201 — QApplication
+    global _QAPP
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+
+    if _QAPP is None:
+        _QAPP = QApplication.instance() or QApplication([])
+    return _QAPP
+
+
+def pytest_sessionfinish(session, exitstatus):  # noqa: ARG001
+    """Destroy leftover widgets while the QApplication is still alive.
+
+    PySide6 deletes any QObject that still has a Python wrapper from an atexit
+    hook, by which point ``QApplication`` is already going away — the result is
+    a segfault after the tests have all passed (pytest exits with code 139).
+    Closing and flushing the top-level widgets first leaves nothing for that
+    hook to trip over.
+    """
+    if _QAPP is None:
+        return
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    if app is None:
+        return
+    for widget in app.topLevelWidgets():
+        widget.close()
+        widget.deleteLater()
+    app.processEvents()
+
+
 @pytest.fixture()
 def synthetic_scene() -> dict[str, object]:
     """Small two-class scene: 12 leaves (6 per class) on 20 bands."""

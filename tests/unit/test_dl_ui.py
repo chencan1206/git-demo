@@ -19,11 +19,6 @@ from plant_hsi.ui.dl_panel import DeepLearningPanel  # noqa: E402
 from plant_hsi.ui.main_window import MainWindow  # noqa: E402
 
 
-@pytest.fixture(scope="session")
-def qapp() -> QApplication:
-    return QApplication.instance() or QApplication([])
-
-
 @pytest.fixture
 def project(tmp_path):
     prj = Project.create(tmp_path / "prj", "dl-project")

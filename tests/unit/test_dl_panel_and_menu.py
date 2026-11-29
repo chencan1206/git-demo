@@ -18,14 +18,6 @@ from plant_hsi.io.spec import DatasetSpec, write_zarr  # noqa: E402
 N_BANDS = 6
 
 
-@pytest.fixture(scope="module")
-def qapp():  # noqa: ANN201
-    pytest.importorskip("PySide6")
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
-
-
 def _cube(prj: Project, name: str) -> ArtifactRef:
     cube = np.random.default_rng(0).random((4, 5, N_BANDS), dtype=np.float32)
     spec = DatasetSpec(

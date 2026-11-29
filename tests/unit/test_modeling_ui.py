@@ -22,11 +22,6 @@ ROWS, BANDS = 30, 40
 WL = [400.0 + 5.0 * i for i in range(BANDS)]
 
 
-@pytest.fixture(scope="session")
-def qapp() -> QApplication:
-    return QApplication.instance() or QApplication([])
-
-
 def _spectra_and_labels() -> tuple[np.ndarray, list[str]]:
     rng = np.random.default_rng(0)
     centers = rng.normal(0, 1.0, (3, BANDS))

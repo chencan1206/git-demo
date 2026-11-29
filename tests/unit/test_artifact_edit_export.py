@@ -78,14 +78,6 @@ def test_set_wavelengths_rejects_non_cube(tmp_path) -> None:
         prj.close()
 
 
-@pytest.fixture(scope="module")
-def qapp():  # noqa: ANN201
-    pytest.importorskip("PySide6")
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
-
-
 def test_view_export_png_uses_native_resolution(qapp, tmp_path) -> None:  # noqa: ANN001
     from PySide6.QtGui import QImage
 

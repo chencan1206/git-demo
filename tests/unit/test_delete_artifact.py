@@ -106,14 +106,6 @@ def test_delete_unknown_artifact_raises(tmp_path) -> None:
 # --------------------------------------------------------------------- UI
 
 
-@pytest.fixture(scope="module")
-def qapp():  # noqa: ANN201
-    pytest.importorskip("PySide6")
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
-
-
 def test_ui_delete_button_removes_cube_and_closes_tab(qapp, tmp_path, monkeypatch) -> None:  # noqa: ANN001
     from plant_hsi.ui.main_window import MainWindow
 

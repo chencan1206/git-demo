@@ -21,11 +21,6 @@ from plant_hsi.io.spec import DatasetSpec, write_zarr  # noqa: E402
 from plant_hsi.ui.main_window import MainWindow  # noqa: E402
 
 
-@pytest.fixture(scope="session")
-def qapp() -> QApplication:
-    return QApplication.instance() or QApplication([])
-
-
 def _demo_project(tmp_path) -> tuple[Project, ArtifactRef]:
     prj = Project.create(tmp_path / "prj", "ui-smoke")
     rng = np.random.default_rng(0)
