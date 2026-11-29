@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+# torch is imported after importorskip(), so imports below are not at top.
+# ruff: noqa: E402
 import numpy as np
 import pytest
 
-from plant_hsi.dl.trainer import DLConfig, train_dc2net
+pytest.importorskip("torch", reason="PyTorch is an optional (dl) dependency")
+
+from plant_hsi.dl.trainer import DLConfig, train_dc2net  # noqa: E402
 
 
 def _tiny_dataset(

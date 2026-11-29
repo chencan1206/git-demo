@@ -44,11 +44,28 @@ class DeepLearningPanel(QWidget):
         self._map_art: ArtifactRef | None = None
         self._importance_art: ArtifactRef | None = None
         self._last_path: Path | None = None
+        self._torch_ok, self._torch_info = _torch_status()
 
         root = QVBoxLayout(self)
         self.header = QLabel("未绑定立方体（在资源树中打开一个 CUBE）")
         self.header.setWordWrap(True)
         root.addWidget(self.header)
+        if not self._torch_ok:
+            # The shipped installers exclude PyTorch on purpose (it would add
+            # ~2 GB). Without this banner the panel looks fully usable and every
+            # training click fails with a bare "No module named 'torch'".
+            banner = QLabel(
+                "<b>PyTorch 未安装：训练 / 推理 / 波长重要性不可用。</b><br>"
+                "「构建图块集」不受影响，可以先生成数据集。<br>"
+                "启用方法：<code>pip install torch</code>"
+                "（源码安装用 <code>pip install -e .[dl]</code>），装完重启本软件。"
+            )
+            banner.setWordWrap(True)
+            banner.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            banner.setStyleSheet(
+                "background:#5c3a00; color:#ffd28a; padding:8px; border-radius:4px;"
+            )
+            root.addWidget(banner)
         root.addWidget(self._build_input_box())
         root.addWidget(self._build_train_box())
 
@@ -168,12 +185,49 @@ class DeepLearningPanel(QWidget):
         self.mask_combo.clear()
         if self._project is None:
             return
-        for art in self._project.list_artifacts():
+        cube_id = self._cube.id if self._cube is not None else ""
+        arts = self._project.list_artifacts()
+        by_id = {a.id: a for a in arts}
+
+        def belongs_to_cube(art: ArtifactRef) -> bool:
+            """True when ``cube_id`` appears anywhere in the parent chain.
+
+            ``*_labels`` masks hang off the binary ``*_mask``, not off the cube,
+            so a direct-parent check would hide exactly the artifact the
+            tooltip tells the user to pick.
+            """
+            frontier = list(art.parents or [])
+            seen: set[str] = set()
+            while frontier:
+                aid = frontier.pop()
+                if aid == cube_id:
+                    return True
+                if aid in seen:
+                    continue
+                seen.add(aid)
+                parent = by_id.get(aid)
+                if parent is not None:
+                    frontier.extend(parent.parents or [])
+            return False
+
+        own: list[ArtifactRef] = []
+        others: list[ArtifactRef] = []
+        for art in arts:
             if art.kind != ArtifactKind.MASK:
                 continue
             if (art.metadata or {}).get("format") == "classification_map":
                 continue
+            (own if cube_id and belongs_to_cube(art) else others).append(art)
+
+        # Label maps first: they carry one id per leaf, which is what the
+        # patch builder groups by.
+        own.sort(key=lambda a: (0 if a.name.endswith("_labels") else 1, a.name))
+        for art in own:
             self.mask_combo.addItem(art.name, art.id)
+        # A same-shaped mask from another leaf would silently pair this cube's
+        # pixels with someone else's labels, so the rest is shown but marked.
+        for art in others:
+            self.mask_combo.addItem(f"{art.name}（其他数据集）", art.id)
         if self.mask_combo.count() == 0:
             self.mask_combo.addItem("（暂无标签图，请先运行分割）", "")
 
@@ -397,10 +451,13 @@ class DeepLearningPanel(QWidget):
     def _sync_actions(self) -> None:
         ready = self._project is not None and self._cube is not None
         self.btn_patch.setEnabled(ready)
-        self.btn_train.setEnabled(ready and self._patch_art is not None)
-        self.btn_infer.setEnabled(ready and self._model_art is not None)
+        self.btn_train.setEnabled(self._torch_ok and ready and self._patch_art is not None)
+        self.btn_infer.setEnabled(self._torch_ok and ready and self._model_art is not None)
         self.btn_explain.setEnabled(
-            ready and self._model_art is not None and self._patch_art is not None
+            self._torch_ok
+            and ready
+            and self._model_art is not None
+            and self._patch_art is not None
         )
 
     def _set_enabled(self, enabled: bool) -> None:
@@ -420,6 +477,15 @@ class DeepLearningPanel(QWidget):
         ):
             widget.setEnabled(enabled)
         self._sync_actions()
+
+
+def _torch_status() -> tuple[bool, str]:
+    """Return ``(available, version_or_error)`` without importing torch eagerly."""
+    try:
+        import torch
+    except Exception as exc:  # noqa: BLE001 — ImportError on most installs
+        return False, str(exc)
+    return True, str(getattr(torch, "__version__", "?"))
 
 
 def _fmt(value: Any, digits: int = 4) -> str:

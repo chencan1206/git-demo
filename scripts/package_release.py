@@ -27,7 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
 BUILD = ROOT / "build" / "pyinstaller"
-VERSION = "1.0.11"
+VERSION = "1.0.12"
 
 
 def run(cmd: list[str]) -> None:

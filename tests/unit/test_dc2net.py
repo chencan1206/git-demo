@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+# torch is imported after importorskip(), so imports below are not at top.
+# ruff: noqa: E402
 from pathlib import Path
 
 import numpy as np
 import pytest
+
+pytest.importorskip("torch", reason="PyTorch is an optional (dl) dependency")
 import torch
 
 from plant_hsi.dl.bundle import load_bundle, predict_bundle, save_bundle
