@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from plant_hsi.core.artifact import ArtifactRef, compute_file_hash
+from plant_hsi.core.artifact import ArtifactKind, ArtifactRef, compute_file_hash
 from plant_hsi.core.db import MetaStore
 from plant_hsi.core.logging_setup import get_logger
 from plant_hsi.core.registry import StepRegistry, StepResult, default_registry
@@ -308,6 +308,50 @@ class Project:
         the user to confirm before deleting (or suggest cascade)."""
         dep = self.dependents_of(art_id)
         return (len(dep) == 0, dep)
+
+    def rename_artifact(self, art_id: str, new_name: str) -> ArtifactRef:
+        """Rename an artifact in place. Only the label changes, never the files."""
+        new_name = new_name.strip()
+        if not new_name:
+            raise ValueError("artifact name must not be empty")
+        art = self.get_artifact(art_id)
+        if art is None:
+            raise ValueError(f"unknown artifact: {art_id}")
+        art.name = new_name
+        self.db.upsert_artifact(_row(art))
+        return art
+
+    def set_wavelengths(self, art_id: str, wavelength_nm: list[float]) -> ArtifactRef:
+        """Rewrite the wavelength axis of a CUBE without re-importing pixels."""
+        art = self.get_artifact(art_id)
+        if art is None:
+            raise ValueError(f"unknown artifact: {art_id}")
+        if art.kind != ArtifactKind.CUBE:
+            raise ValueError(f"not a CUBE artifact: {art_id}")
+        path = art.resolve(self.root)
+        meta_path = path / ".phs_meta.json"
+        meta: dict[str, Any] = {}
+        if meta_path.exists():
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        n_bands = len(meta.get("wavelength_nm", []))
+        try:  # the array itself is the source of truth for the band count
+            import zarr
+
+            n_bands = int(zarr.open_array(str(path), mode="r").shape[2])
+        except Exception:  # noqa: BLE001 — fall back to the stored metadata
+            n_bands = n_bands or len(wavelength_nm)
+        if len(wavelength_nm) != n_bands:
+            raise ValueError(f"expected {n_bands} wavelengths, got {len(wavelength_nm)}")
+        meta["wavelength_nm"] = [float(v) for v in wavelength_nm]
+        meta["notes"] = (
+            f"wavelengths edited after import: start {wavelength_nm[0]:g} nm, "
+            f"step {(wavelength_nm[-1] - wavelength_nm[0]) / max(1, len(wavelength_nm) - 1):g} nm"
+        )
+        meta_path.parent.mkdir(parents=True, exist_ok=True)
+        meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        art.metadata = {**art.metadata, "wavelength_nm": meta["wavelength_nm"]}
+        self.db.upsert_artifact(_row(art))
+        return art
 
     def delete_artifact(self, art_id: str, cascade: bool = False) -> list[ArtifactRef]:
         """Remove an artifact (and, with ``cascade``, everything downstream).

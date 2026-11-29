@@ -122,6 +122,7 @@ class PreprocessPanel(QWidget):
     """Chain editor for one bound spectra matrix."""
 
     message = Signal(str)
+    artifacts_created = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -129,6 +130,9 @@ class PreprocessPanel(QWidget):
         self._wavelength: list[float] | None = None
         self._chain = PreprocessChain()
         self._processed: np.ndarray | None = None
+        self._project = None
+        self._source_name = "roi_spectra"
+        self._parents: list[str] = []
 
         root = QVBoxLayout(self)
         self.header = QLabel("未绑定光谱（先在分割面板提取 ROI）")
@@ -141,6 +145,17 @@ class PreprocessPanel(QWidget):
         self.btn_apply = QPushButton("应用预览")
         self.btn_apply.clicked.connect(self.apply_preview)
         root.addWidget(self.btn_apply)
+
+        save_row = QHBoxLayout()
+        self.btn_save_project = QPushButton("保存到项目")
+        self.btn_save_project.setToolTip("把当前光谱存成项目产物，下次打开项目仍在")
+        self.btn_save_project.clicked.connect(self._on_save_to_project)
+        self.btn_export_csv = QPushButton("导出光谱 CSV…")
+        self.btn_export_csv.setToolTip("导出到任意位置；已点过“应用预览”则导出处理后的光谱")
+        self.btn_export_csv.clicked.connect(self._on_export_csv)
+        save_row.addWidget(self.btn_save_project)
+        save_row.addWidget(self.btn_export_csv)
+        root.addLayout(save_row)
 
         self.plot = CurvePlot()
         root.addWidget(self.plot)
@@ -282,8 +297,90 @@ class PreprocessPanel(QWidget):
             self.btn_remove,
             self.btn_clear,
             self.btn_apply,
+            self.btn_save_project,
+            self.btn_export_csv,
         ):
             w.setEnabled(on)
+
+    # ------------------------------------------------------------ output
+    def set_context(self, project, source_name: str, parents: list[str]) -> None:  # noqa: ANN001
+        """Tell the panel where the bound spectra came from, for saving."""
+        self._project = project
+        self._source_name = source_name or "roi_spectra"
+        self._parents = list(parents)
+
+    def current_spectra(self) -> tuple[np.ndarray, bool]:
+        """Return ``(matrix, is_preprocessed)`` for whatever is on screen."""
+        if self._processed is not None:
+            return self._processed, True
+        if self._spectra is None:
+            raise ValueError("no spectra bound")
+        return self._spectra, False
+
+    def _write_csv(self, path) -> None:  # noqa: ANN001
+        import pandas as pd
+
+        x, processed = self.current_spectra()
+        frame: dict[str, object] = {"sample_id": [f"roi_{i + 1}" for i in range(x.shape[0])]}
+        wl = self._wavelength
+        for j in range(x.shape[1]):
+            label = f"{wl[j]:.3f}nm" if wl and len(wl) == x.shape[1] else f"b{j}"
+            frame[label] = x[:, j]
+        pd.DataFrame(frame).to_csv(path, index=False, encoding="utf-8")
+        self.message.emit(
+            f"已写出 {x.shape[0]} 条{'处理后' if processed else '原始'}光谱 × {x.shape[1]} 波段"
+        )
+
+    def _on_export_csv(self) -> None:
+        from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+        if self._spectra is None:
+            return
+        default = f"{self._source_name}_spectra.csv"
+        path, _ = QFileDialog.getSaveFileName(self, "导出光谱 CSV", default, "CSV (*.csv)")
+        if not path:
+            return
+        try:
+            self._write_csv(path)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "导出失败", f"{type(exc).__name__}: {exc}")
+
+    def _on_save_to_project(self) -> None:
+        """Persist the spectra as a SPECTRA artifact so they survive a restart."""
+        from PySide6.QtWidgets import QMessageBox
+
+        if self._project is None or self._spectra is None:
+            QMessageBox.information(self, "保存到项目", "当前没有打开的项目或没有光谱。")
+            return
+        from plant_hsi.core.artifact import ArtifactKind, ArtifactRef
+
+        x, processed = self.current_spectra()
+        suffix = "preprocessed" if processed else "raw"
+        name = f"{self._source_name}_spectra_{suffix}"
+        uri = f"artifacts/spectra/{name}.csv"
+        path = self._project.root / uri
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self._write_csv(path)
+            art = ArtifactRef(
+                id="",
+                kind=ArtifactKind.SPECTRA,
+                name=name,
+                uri=uri,
+                parents=self._parents,
+                metadata={
+                    "n_samples": int(x.shape[0]),
+                    "n_bands": int(x.shape[1]),
+                    "preprocessed": processed,
+                    "chain": [op.label for op in self._chain] if processed else [],
+                },
+            )
+            self._project.add_artifact(art)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "保存失败", f"{type(exc).__name__}: {exc}")
+            return
+        self.artifacts_created.emit()
+        self.message.emit(f"已保存到项目：{name}")
 
     def _refresh_list(self, select: int | None = None) -> None:
         self.op_list.blockSignals(True)

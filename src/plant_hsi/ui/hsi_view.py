@@ -15,6 +15,7 @@ on top of whichever base image is currently rendered.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import Qt, Signal
@@ -172,7 +173,8 @@ class HsiImageView(QWidget):
         )
         self._update_spectrum()
 
-    def _render_image_only(self) -> None:
+    def _current_rgb(self) -> np.ndarray:
+        """Composite the displayed bands and overlay at native cube resolution."""
         mode = self.mode.currentText()
         if mode == "单波段":
             b = int(self.band_slider.value())
@@ -190,7 +192,18 @@ class HsiImageView(QWidget):
                 ],
                 axis=-1,
             )
-        rgb = self._composite_overlay(np.ascontiguousarray(rgb, dtype=np.float32))
+        return self._composite_overlay(np.ascontiguousarray(rgb, dtype=np.float32))
+
+    def export_png(self, path: str | Path) -> bool:
+        """Save exactly what is on screen, but at full cube resolution.
+
+        The on-screen pixmap is downscaled to fit the label, so grabbing it
+        would silently export a thumbnail.
+        """
+        return QPixmap.fromImage(_to_qimage_rgb(self._current_rgb())).save(str(path))
+
+    def _render_image_only(self) -> None:
+        rgb = self._current_rgb()
         pix = QPixmap.fromImage(_to_qimage_rgb(rgb))
         area = self.image_label.size()
         if area.width() > 40 and area.height() > 40:

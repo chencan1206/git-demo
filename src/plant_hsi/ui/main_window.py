@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QAction, QKeySequence, QScreen
+from PySide6.QtCore import QPoint, Qt, QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QScreen
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -82,6 +83,7 @@ class MainWindow(QMainWindow):
         self._project: Project | None = None
         self._open_views: dict[str, HsiImageView] = {}  # artifact.id → view
         self._view_wl: dict[str, list[float] | None] = {}  # artifact.id → wavelengths
+        self._bound_art_id: str | None = None  # cube currently driving the panels
 
         self._apply_initial_geometry()
 
@@ -147,6 +149,10 @@ class MainWindow(QMainWindow):
         a_save.setShortcut(QKeySequence(QKeySequence.StandardKey.Save))
         a_save.triggered.connect(self._on_save)
         m_file.addAction(a_save)
+        a_export_png = QAction("Export Current View as &PNG…", self)
+        a_export_png.setShortcut("Ctrl+E")
+        a_export_png.triggered.connect(self._on_export_view_png)
+        m_file.addAction(a_export_png)
         m_file.addSeparator()
         a_quit = QAction("&Quit", self)
         a_quit.setShortcut(QKeySequence(QKeySequence.StandardKey.Quit))
@@ -167,6 +173,20 @@ class MainWindow(QMainWindow):
         a_delete.triggered.connect(self._on_delete_selected)
         m_data.addAction(a_delete)
         self._delete_action = a_delete
+        m_data.addSeparator()
+        a_rename = QAction("&Rename Selected…", self)
+        a_rename.triggered.connect(self._on_rename_selected)
+        m_data.addAction(a_rename)
+        a_wl = QAction("Edit &Wavelength Axis…", self)
+        a_wl.triggered.connect(self._on_edit_wavelength)
+        m_data.addAction(a_wl)
+        a_props = QAction("&Properties…", self)
+        a_props.setShortcut("Alt+Return")
+        a_props.triggered.connect(self._on_show_properties)
+        m_data.addAction(a_props)
+        a_reveal = QAction("Show in File &Manager", self)
+        a_reveal.triggered.connect(self._on_reveal_selected)
+        m_data.addAction(a_reveal)
 
         m_seg = mb.addMenu("&Segment")
         a_save_mask = QAction("&Save Mask", self)
@@ -200,6 +220,14 @@ class MainWindow(QMainWindow):
         self._dock_actions: dict[str, QAction] = {}
 
         m_help = mb.addMenu("&Help")
+        a_guide = QAction("User &Guide (online)", self)
+        a_guide.setShortcut(QKeySequence.StandardKey.HelpContents)
+        a_guide.triggered.connect(
+            lambda: QDesktopServices.openUrl(
+                QUrl("https://github.com/chencan1206/git-demo/blob/main/docs/user-guide.md")
+            )
+        )
+        m_help.addAction(a_guide)
         a_about = QAction("&About", self)
         a_about.triggered.connect(
             lambda: QMessageBox.information(self, "About", f"PHS Studio {__version__}")
@@ -285,6 +313,7 @@ class MainWindow(QMainWindow):
         self.seg_dock = dock
 
         self.preprocess_panel = PreprocessPanel(self)
+        self.preprocess_panel.artifacts_created.connect(self._refresh_resource_tree)
         self.preprocess_panel.message.connect(self._show_status)
         self.seg_panel.spectra_changed.connect(self._on_spectra_ready)
         dock2 = QDockWidget("光谱预处理 / Preprocessing", self)
@@ -323,6 +352,19 @@ class MainWindow(QMainWindow):
             self._register_dock(dock4, "dl")
             self.dl_dock = dock4
 
+        # Four docks stacked vertically leave each one ~100 px tall, which makes
+        # the panels unusable (buttons clipped, controls overlapping). Tabify
+        # them instead: one full-height panel at a time, switched by tab.
+        # They can still be torn off or re-docked by dragging the tab.
+        self.tabifyDockWidget(self.seg_dock, self.preprocess_dock)
+        self.tabifyDockWidget(self.preprocess_dock, self.model_dock)
+        if self.dl_panel is not None:
+            self.tabifyDockWidget(self.model_dock, self.dl_dock)
+        self.seg_dock.raise_()  # segmentation is the first step of the workflow
+        self.setTabPosition(
+            Qt.DockWidgetArea.RightDockWidgetArea, QTabWidget.TabPosition.North
+        )
+
     def _on_spectra_ready(self, spectra: object, wavelength: object) -> None:
         """Bind the preprocessing and modeling panels to fresh ROI spectra."""
         if spectra is None:
@@ -331,7 +373,18 @@ class MainWindow(QMainWindow):
             return
         wl = [float(v) for v in wavelength] if isinstance(wavelength, list) else None
         arr = np.asarray(spectra)
+        source = "roi"
+        parents: list[str] = []
+        if self._project is not None and self._bound_art_id is not None:
+            cube_art = self._project.get_artifact(self._bound_art_id)
+            if cube_art is not None:
+                source = cube_art.name
+                parents = [cube_art.id]
+        self.preprocess_panel.set_context(self._project, source, parents)
         self.preprocess_panel.bind(arr, wl)
+        # Fresh spectra mean the next step is preprocessing/modeling — bring
+        # that tab forward so the user isn't left staring at a disabled panel.
+        self.preprocess_dock.raise_()
         if self._project is not None:
             self.model_panel.bind(self._project, arr, wl)
         else:
@@ -526,11 +579,28 @@ class MainWindow(QMainWindow):
         act_open.setEnabled(art_id is not None)
         act_delete = menu.addAction("删除数据…")
         act_delete.setEnabled(art_id is not None)
+        menu.addSeparator()
+        act_rename = menu.addAction("重命名…")
+        act_rename.setEnabled(art_id is not None)
+        act_wl = menu.addAction("修改波长…")
+        act_wl.setEnabled(art_id is not None)
+        act_props = menu.addAction("属性…")
+        act_props.setEnabled(art_id is not None)
+        act_reveal = menu.addAction("在文件管理器中显示")
+        act_reveal.setEnabled(art_id is not None)
         chosen = menu.exec(self.tree.viewport().mapToGlobal(pos))
         if chosen is act_open:
             self._open_dataset_for_item(item)
         elif chosen is act_delete and art_id is not None:
             self._delete_artifact(art_id)
+        elif chosen is act_rename:
+            self._on_rename_selected()
+        elif chosen is act_wl:
+            self._on_edit_wavelength()
+        elif chosen is act_props:
+            self._on_show_properties()
+        elif chosen is act_reveal:
+            self._on_reveal_selected()
 
     def _on_delete_selected(self) -> None:
         items = self.tree.selectedItems()
@@ -608,9 +678,158 @@ class MainWindow(QMainWindow):
         box.exec()
         return box.clickedButton() is cascade_btn, True
 
+    # ------------------------------------------------- artifact inspection
+    def _selected_artifact_id(self) -> str | None:
+        items = self.tree.selectedItems()
+        if not items:
+            return None
+        return self._artifact_id_for_item(items[0])
+
+    def _on_rename_selected(self) -> None:
+        if self._project is None:
+            return
+        art_id = self._selected_artifact_id()
+        if art_id is None:
+            QMessageBox.information(self, "重命名", "先在左侧选中一个数据集或产物。")
+            return
+        art = self._project.get_artifact(art_id)
+        if art is None:
+            return
+        name, ok = QInputDialog.getText(self, "重命名", "新名称：", text=art.name)
+        if not ok or not name.strip() or name.strip() == art.name:
+            return
+        self._project.rename_artifact(art_id, name)
+        # Open tabs keep the old caption unless we refresh them too.
+        view = self._open_views.get(art_id)
+        if view is not None:
+            idx = self.tabs.indexOf(view)
+            if idx >= 0:
+                self.tabs.setTabText(idx, name.strip())
+        self._refresh_resource_tree()
+        self.statusBar().showMessage(f"已重命名为 {name.strip()}")
+
+    def _on_edit_wavelength(self) -> None:
+        """Fix a wrong wavelength axis without deleting and re-importing."""
+        if self._project is None:
+            return
+        art_id = self._selected_artifact_id()
+        if art_id is None:
+            QMessageBox.information(self, "修改波长", "先在左侧选中一个数据集。")
+            return
+        art = self._project.get_artifact(art_id)
+        if art is None or art.kind != ArtifactKind.CUBE:
+            QMessageBox.information(self, "修改波长", "只有数据集（cube）才有波长轴。")
+            return
+        _, wl = self._load_cube_for(art)
+        from plant_hsi.ui.wavelength_dialog import WavelengthDialog
+
+        dlg = WavelengthDialog(self, band_count=len(wl) if wl else None)
+        dlg.setWindowTitle(f"修改波长 — {art.name}")
+        dlg.custom_check.setChecked(True)
+        if wl:
+            dlg.start_spin.setValue(float(wl[0]))
+            if len(wl) > 1:
+                dlg.step_spin.setValue(float(wl[1] - wl[0]))
+        if not dlg.exec():
+            return
+        values = dlg.values()
+        if values is None:
+            return
+        start, step = values
+        n = len(wl) if wl else 0
+        if n == 0:
+            QMessageBox.warning(self, "修改波长", "读不到波段数，无法修改。")
+            return
+        axis = [start + i * step for i in range(n)]
+        try:
+            self._project.set_wavelengths(art_id, axis)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "修改失败", f"{type(exc).__name__}: {exc}")
+            return
+        self._view_wl[art_id] = axis
+        view = self._open_views.get(art_id)
+        if view is not None:
+            view.wl = np.asarray(axis, dtype=float)
+            view._on_band_changed(view.band_slider.value())
+            self._bind_panel(view)
+        self.statusBar().showMessage(
+            f"{art.name} 波长已更新：{axis[0]:.2f}–{axis[-1]:.2f} nm，共 {n} 波段"
+        )
+
+    def _on_show_properties(self) -> None:
+        if self._project is None:
+            return
+        art_id = self._selected_artifact_id()
+        if art_id is None:
+            QMessageBox.information(self, "属性", "先在左侧选中一行。")
+            return
+        art = self._project.get_artifact(art_id)
+        if art is None:
+            return
+        path = art.resolve(self._project.root)
+        lines = [
+            f"名称：{art.name}",
+            f"ID：{art.id}",
+            f"类型：{art.kind.value}",
+            f"位置：{path}",
+            f"存在：{'是' if path.exists() else '否（文件已丢失）'}",
+            f"大小：{_fmt_size(art.size) or '—'}",
+            f"上游：{', '.join(art.parents) if art.parents else '无'}",
+            f"产生它的运行：{art.created_by_run or '—'}",
+        ]
+        if art.kind == ArtifactKind.CUBE and path.exists():
+            try:
+                import zarr
+
+                arr = zarr.open_array(str(path), mode="r")
+                lines.insert(3, f"形状（行×列×波段）：{tuple(arr.shape)}")
+                lines.insert(4, f"数据类型：{arr.dtype}")
+            except Exception as exc:  # noqa: BLE001
+                lines.insert(3, f"读取失败：{exc}")
+            _, wl = self._load_cube_for(art)
+            if wl:
+                lines.append(f"波长：{wl[0]:.2f} – {wl[-1]:.2f} nm（{len(wl)} 波段）")
+        deps = self._project.dependents_of(art_id)
+        lines.append(f"下游产物：{len(deps)} 个")
+        box = QMessageBox(self)
+        box.setWindowTitle(f"属性 — {art.name}")
+        box.setText("\n".join(lines))
+        box.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        box.exec()
+
+    def _on_reveal_selected(self) -> None:
+        if self._project is None:
+            return
+        art_id = self._selected_artifact_id()
+        target = self._project.root
+        if art_id is not None:
+            art = self._project.get_artifact(art_id)
+            if art is not None:
+                p = art.resolve(self._project.root)
+                target = p if p.is_dir() else p.parent
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+
+    def _on_export_view_png(self) -> None:
+        view = self.tabs.currentWidget()
+        if not isinstance(view, HsiImageView):
+            QMessageBox.information(self, "导出图像", "先打开一个数据集影像标签页。")
+            return
+        idx = self.tabs.currentIndex()
+        default = f"{self.tabs.tabText(idx) or 'view'}.png"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出当前视图为 PNG", default, "PNG image (*.png)"
+        )
+        if not path:
+            return
+        if view.export_png(path):
+            self.statusBar().showMessage(f"已导出 {path}")
+        else:
+            QMessageBox.critical(self, "导出失败", f"无法写入 {path}")
+
     def _bind_panel(self, widget: QWidget | None) -> None:
         """Point the per-image panels at whichever view is in front."""
         if self._project is None or widget is None:
+            self._bound_art_id = None
             self.seg_panel.unbind()
             if self.dl_panel is not None:
                 self.dl_panel.unbind()
@@ -619,10 +838,12 @@ class MainWindow(QMainWindow):
             if view is widget:
                 art = self._project.get_artifact(aid)
                 if art is not None:
+                    self._bound_art_id = aid
                     self.seg_panel.bind(self._project, art, view, self._view_wl.get(aid))
                     if self.dl_panel is not None:
                         self.dl_panel.bind(self._project, art)
                 return
+        self._bound_art_id = None
         self.seg_panel.unbind()
         if self.dl_panel is not None:
             self.dl_panel.unbind()
@@ -645,6 +866,7 @@ class MainWindow(QMainWindow):
     # ---------------------------------------------------------- helpers
     def _reset_views(self) -> None:
         """Drop every open viewer (used when the project changes under us)."""
+        self._bound_art_id = None
         self.seg_panel.unbind()
         self.preprocess_panel.unbind()
         self.model_panel.unbind()

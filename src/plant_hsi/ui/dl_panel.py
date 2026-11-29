@@ -383,6 +383,9 @@ class DeepLearningPanel(QWidget):
 
     def _on_open_last(self) -> None:
         if self._last_path is None or not self._last_path.exists():
+            from PySide6.QtWidgets import QMessageBox
+
+            QMessageBox.information(self, "打开产物", "还没有可打开的产物。先构建图块集或训练模型。")
             return
         target = self._last_path
         if target.is_dir():
