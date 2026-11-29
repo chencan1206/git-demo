@@ -49,6 +49,7 @@ class ModelingPanel(QWidget):
 
     message = Signal(str)
     model_trained = Signal(object)
+    artifacts_created = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -82,6 +83,15 @@ class ModelingPanel(QWidget):
         for button in (self.btn_train, self.btn_report, self.btn_open_report, self.btn_export):
             action_row.addWidget(button)
         root.addLayout(action_row)
+
+        predict_row = QHBoxLayout()
+        self.btn_predict_csv = QPushButton("用此模型预测新光谱…")
+        self.btn_predict_csv.setToolTip(
+            "选择一个光谱 CSV（每行一个样本，每列一个波段），用当前模型批量预测"
+        )
+        self.btn_predict_csv.clicked.connect(self._on_predict_csv)
+        predict_row.addWidget(self.btn_predict_csv)
+        root.addLayout(predict_row)
 
         self.result = QTextEdit()
         self.result.setReadOnly(True)
@@ -194,6 +204,7 @@ class ModelingPanel(QWidget):
         self.btn_report.setEnabled(False)
         self.btn_open_report.setEnabled(False)
         self.btn_export.setEnabled(False)
+        self.btn_predict_csv.setEnabled(False)
         self._set_enabled(True)
         self.message.emit(f"建模面板已绑定 {arr.shape[0]} 条光谱")
 
@@ -228,6 +239,19 @@ class ModelingPanel(QWidget):
             text = item.text().strip() if item is not None else ""
             values.append(text or str(row + 1))
         return values
+
+    def set_labels(self, labels: list[str]) -> None:
+        """Fill the label column of an already-bound table.
+
+        Used when a saved SPECTRA table with a ``label`` column is reopened, so
+        the user does not have to retype every class.
+        """
+        for row in range(min(self.table.rowCount(), len(labels))):
+            item = self.table.item(row, 1)
+            if item is None:
+                item = QTableWidgetItem("")
+                self.table.setItem(row, 1, item)
+            item.setText(str(labels[row]))
 
     def _fill_sequential(self) -> None:
         for row in range(self.table.rowCount()):
@@ -356,7 +380,9 @@ class ModelingPanel(QWidget):
             self.btn_report.setEnabled(True)
             self.btn_export.setEnabled(True)
             self.btn_open_report.setEnabled(False)
+            self.btn_predict_csv.setEnabled(True)
             self.model_trained.emit(model_art)
+            self.artifacts_created.emit()
             self.message.emit(f"训练完成：{model_art.name}")
         except Exception as exc:  # noqa: BLE001 - surface any algorithm error to the user
             QMessageBox.critical(self, "训练失败", str(exc))
@@ -461,6 +487,7 @@ class ModelingPanel(QWidget):
             self._report_path = report.resolve(self._project.root)
             self.btn_open_report.setEnabled(True)
             self.result.append(f"\n报告已生成：{self._report_path}")
+            self.artifacts_created.emit()
             self.message.emit(f"报告已生成：{self._report_path.name}")
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "报告失败", str(exc))
@@ -494,6 +521,66 @@ class ModelingPanel(QWidget):
         pd.read_csv(source).to_csv(target, index=False, encoding="utf-8-sig")
         self.message.emit(f"预测已导出：{target}")
 
+    def _on_predict_csv(self) -> None:
+        """Run ``ml.predict`` on an external spectra table with this model."""
+        if self._project is None or self._model_art is None:
+            QMessageBox.information(self, "预测", "请先训练一个模型。")
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择待预测光谱 CSV", str(Path.home()), "CSV (*.csv)"
+        )
+        if not path:
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            import shutil
+
+            from plant_hsi.core.artifact import compute_file_hash
+
+            src = Path(path)
+            dst = self._project.root / "artifacts" / "predict_input" / src.name
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            uri = dst.relative_to(self._project.root).as_posix()
+            spectra_art = next(
+                (a for a in self._project.list_artifacts() if a.uri == uri), None
+            )
+            if spectra_art is None:
+                spectra_art = self._project.add_artifact(
+                    ArtifactRef(
+                        id="",
+                        kind=ArtifactKind.SPECTRA,
+                        name=src.name,
+                        uri=uri,
+                        hash=compute_file_hash(dst),
+                        size=dst.stat().st_size,
+                    )
+                )
+            params = {"apply_preprocess_chain": True}
+            result = self._project.run_step(
+                "ml.predict", [self._model_art, spectra_art], params=params
+            )
+            if not result.ok:
+                raise RuntimeError(result.run.error or "预测失败")
+            outputs = result.outputs
+            if result.skipped:
+                outputs = self._project.find_cached_outputs(
+                    "ml.predict", [self._model_art, spectra_art], params=params
+                )
+            table = next((o for o in outputs if o.kind == ArtifactKind.OTHER), None)
+            if table is None:
+                raise RuntimeError("预测未产生结果表")
+            out_path = table.resolve(self._project.root)
+            frame = pd.read_csv(out_path)
+            self.result.append(f"\n预测完成：{len(frame)} 条\n结果表：{out_path}")
+            self.artifacts_created.emit()
+            self.message.emit(f"预测完成：{table.name}")
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "预测失败", str(exc))
+            self.message.emit(f"预测失败：{exc}")
+        finally:
+            QApplication.restoreOverrideCursor()
+
     # ------------------------------------------------------------- helpers
     def _set_enabled(self, enabled: bool) -> None:
         for widget in (
@@ -515,6 +602,7 @@ class ModelingPanel(QWidget):
             self.btn_report.setEnabled(False)
             self.btn_open_report.setEnabled(False)
             self.btn_export.setEnabled(False)
+            self.btn_predict_csv.setEnabled(False)
 
 
 def _fmt(value: Any, digits: int = 4) -> str:

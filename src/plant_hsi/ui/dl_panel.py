@@ -78,7 +78,18 @@ class DeepLearningPanel(QWidget):
         self.btn_infer.clicked.connect(self._on_infer)
         self.btn_explain = QPushButton("波长重要性")
         self.btn_explain.clicked.connect(self._on_explain)
-        for button in (self.btn_patch, self.btn_train, self.btn_infer, self.btn_explain):
+        self.btn_export_pkg = QPushButton("导出远程训练包…")
+        self.btn_export_pkg.setToolTip(
+            "把图块集和训练配置打成 package.json，可拷到带 GPU 的机器上训练"
+        )
+        self.btn_export_pkg.clicked.connect(self._on_export_package)
+        for button in (
+            self.btn_patch,
+            self.btn_train,
+            self.btn_infer,
+            self.btn_explain,
+            self.btn_export_pkg,
+        ):
             actions.addWidget(button)
         root.addLayout(actions)
 
@@ -435,6 +446,45 @@ class DeepLearningPanel(QWidget):
         finally:
             QApplication.restoreOverrideCursor()
 
+    def _on_export_package(self) -> None:
+        """Export the patch set + config so training can run on a GPU box.
+
+        This only writes JSON — no PyTorch involved — so it stays usable in the
+        stock installer, where torch is deliberately absent.
+        """
+        if self._project is None or self._patch_art is None:
+            QMessageBox.information(self, "导出训练包", "请先构建图块集。")
+            return
+        from PySide6.QtWidgets import QFileDialog
+
+        out = QFileDialog.getExistingDirectory(
+            self, "选择训练包导出目录", str(Path.home())
+        )
+        if not out:
+            return
+        try:
+            from plant_hsi.dl.remote import export_package
+
+            config = {
+                "epochs": int(self.epochs_spin.value()),
+                "batch_size": int(self.batch_spin.value()),
+                "lr": float(self.lr_spin.value()),
+                "patience": int(self.patience_spin.value()),
+            }
+            path = export_package(
+                self._patch_art.resolve(self._project.root),
+                Path(out),
+                config,
+                int(self.seed_spin.value()),
+                card={"source_cube": self._cube.name if self._cube else ""},
+            )
+            self._last_path = path
+            self.result.append(f"\n远程训练包已导出：{path}")
+            self.message.emit(f"远程训练包已导出：{path}")
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "导出失败", str(exc))
+            self.message.emit(f"导出训练包失败：{exc}")
+
     def _on_open_last(self) -> None:
         if self._last_path is None or not self._last_path.exists():
             from PySide6.QtWidgets import QMessageBox
@@ -459,6 +509,8 @@ class DeepLearningPanel(QWidget):
             and self._model_art is not None
             and self._patch_art is not None
         )
+        # Bumping the patch set to a GPU machine only needs the JSON exporter.
+        self.btn_export_pkg.setEnabled(ready and self._patch_art is not None)
 
     def _set_enabled(self, enabled: bool) -> None:
         for widget in (
@@ -474,6 +526,7 @@ class DeepLearningPanel(QWidget):
             self.device_combo,
             self.topk_spin,
             self.btn_open,
+            self.btn_export_pkg,
         ):
             widget.setEnabled(enabled)
         self._sync_actions()

@@ -21,12 +21,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-import pandas as pd
-
-from plant_hsi.dl.bundle import save_bundle
-from plant_hsi.dl.trainer import DLConfig, train_dc2net
-from plant_hsi.features.patchset import PatchSet, band_stats
+# NOTE: torch-backed modules (bundle/trainer) are imported inside ``run_package``.
+# ``export_package`` must keep working on the stock installer, which ships
+# without PyTorch — handing the data to a GPU machine is the whole point.
 
 __all__ = ["export_package", "import_result", "run_package"]
 
@@ -60,6 +57,13 @@ def run_package(
     patchset_override: Path | None = None,
 ) -> Path:
     """Train from a package and return the output directory."""
+    import numpy as np
+    import pandas as pd
+
+    from plant_hsi.dl.bundle import save_bundle
+    from plant_hsi.dl.trainer import DLConfig, train_dc2net
+    from plant_hsi.features.patchset import PatchSet, band_stats
+
     package = json.loads(Path(package_path).read_text(encoding="utf-8"))
     if package.get("format") != "phs-dc2net-package/1":
         raise ValueError(f"unsupported package: {package_path}")

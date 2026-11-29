@@ -191,27 +191,63 @@ class MainWindow(QMainWindow):
         m_seg = mb.addMenu("&Segment")
         a_save_mask = QAction("&Save Mask", self)
         a_save_mask.setShortcut("Ctrl+M")
-        a_save_mask.triggered.connect(lambda: self.seg_panel.btn_save_mask.click())
+        a_save_mask.triggered.connect(
+            lambda: self._forward_to_panel(
+                self.seg_dock,
+                self.seg_panel.btn_save_mask,
+                "没有可保存的掩膜：先在左侧资源树双击一个数据集行打开影像，再算相似度。",
+            )
+        )
         m_seg.addAction(a_save_mask)
         a_extract = QAction("&Extract ROIs", self)
         a_extract.setShortcut("Ctrl+R")
-        a_extract.triggered.connect(lambda: self.seg_panel.btn_extract.click())
+        a_extract.triggered.connect(
+            lambda: self._forward_to_panel(
+                self.seg_dock,
+                self.seg_panel.btn_extract,
+                "还没有掩膜：先在左侧资源树双击一个数据集行打开影像，再算相似度并保存。",
+            )
+        )
         m_seg.addAction(a_extract)
         a_export = QAction("E&xport label_map.csv…", self)
-        a_export.triggered.connect(lambda: self.seg_panel.btn_export.click())
+        a_export.triggered.connect(
+            lambda: self._forward_to_panel(
+                self.seg_dock,
+                self.seg_panel.btn_export,
+                "还没有 ROI：先在分割面板里提取 ROI，才能导出 label_map.csv。",
+            )
+        )
         m_seg.addAction(a_export)
 
         m_model = mb.addMenu("&Model")
         a_train = QAction("&Train Model", self)
         a_train.setShortcut("Ctrl+T")
-        a_train.triggered.connect(lambda: self.model_panel.btn_train.click())
+        a_train.triggered.connect(
+            lambda: self._forward_to_panel(
+                self.model_dock,
+                self.model_panel.btn_train,
+                "还没有光谱：先在分割面板里提取 ROI，或双击项目里已保存的光谱表。",
+            )
+        )
         m_model.addAction(a_train)
         a_report = QAction("&Build HTML Report", self)
         a_report.setShortcut("Ctrl+Shift+R")
-        a_report.triggered.connect(lambda: self.model_panel.btn_report.click())
+        a_report.triggered.connect(
+            lambda: self._forward_to_panel(
+                self.model_dock,
+                self.model_panel.btn_report,
+                "还没有训练好的模型：先训练模型，才能生成报告。",
+            )
+        )
         m_model.addAction(a_report)
         a_open_report = QAction("&Open Report", self)
-        a_open_report.triggered.connect(lambda: self.model_panel.btn_open_report.click())
+        a_open_report.triggered.connect(
+            lambda: self._forward_to_panel(
+                self.model_dock,
+                self.model_panel.btn_open_report,
+                "还没有生成报告：先训练模型并点「生成报告」。",
+            )
+        )
         m_model.addAction(a_open_report)
 
         # View 菜单 —— 关键：把所有 dock 面板的 toggleAction 挂进来，
@@ -288,6 +324,21 @@ class MainWindow(QMainWindow):
         splitter.setSizes([260, 540])  # start near the old 1:2 look
         self.main_splitter = splitter
 
+    def _forward_to_panel(
+        self, dock: QDockWidget, button: QPushButton, hint: str
+    ) -> None:
+        """Run a panel button from a menu item, explaining when it is not ready.
+
+        Qt quietly ignores ``click()`` on a disabled button, so without this
+        guard the Segment/Model menu entries look dead whenever the panel has
+        nothing bound yet.
+        """
+        dock.raise_()
+        if button.isEnabled():
+            button.click()
+        else:
+            self.statusBar().showMessage(hint, 8000)
+
     def _register_dock(self, dock: QDockWidget, key: str) -> None:
         """挂到 View 菜单 + 记住它的切换动作。
 
@@ -326,6 +377,7 @@ class MainWindow(QMainWindow):
 
         self.model_panel = ModelingPanel(self)
         self.model_panel.message.connect(self._show_status)
+        self.model_panel.artifacts_created.connect(self._refresh_resource_tree)
         self.model_panel.set_preprocess_chain_provider(lambda: self.preprocess_panel.chain)
         dock3 = QDockWidget("建模与报告 / Modeling", self)
         dock3.setObjectName("modeling_dock")
@@ -538,17 +590,30 @@ class MainWindow(QMainWindow):
 
     def _open_dataset_impl(self, item: QTreeWidgetItem) -> None:
         if self._project is None:
+            QMessageBox.information(self, "需要项目", "请先用 File → Open Project… 打开一个项目。")
             return
         art_id = self._artifact_id_for_item(item)
         if not art_id:
             QMessageBox.information(self, "Open", "Not a dataset row.")
             return
-
-        if art_id in self._open_views:
-            self.tabs.setCurrentWidget(self._open_views[art_id])
-            return
         art = self._project.get_artifact(art_id)
         if art is None:
+            return
+
+        if art.kind == ArtifactKind.CUBE:
+            self._open_cube_impl(art)
+        elif art.kind == ArtifactKind.SPECTRA:
+            self._open_spectra_artifact(art)
+        elif art.kind == ArtifactKind.REPORT:
+            self._open_report_artifact(art)
+        else:
+            # Masks, models and other artifacts have no viewer; show what they
+            # are instead of the misleading "can't load Zarr" error.
+            self._show_artifact_properties(art_id, art)
+
+    def _open_cube_impl(self, art: ArtifactRef) -> None:
+        if art.id in self._open_views:
+            self.tabs.setCurrentWidget(self._open_views[art.id])
             return
         cube, wl = self._load_cube_for(art)
         if cube is None:
@@ -557,12 +622,81 @@ class MainWindow(QMainWindow):
             )
             return
         view = HsiImageView(cube, wavelength_nm=wl)
-        self._open_views[art_id] = view
-        self._view_wl[art_id] = wl
+        self._open_views[art.id] = view
+        self._view_wl[art.id] = wl
         self.tabs.addTab(view, art.name)
         self.tabs.setCurrentWidget(view)
         self._bind_panel(view)
         self.statusBar().showMessage(f"Viewing {art.name}  ({cube.shape})")
+
+    def _open_spectra_artifact(self, art: ArtifactRef) -> None:
+        """Load a saved SPECTRA table back into the modeling panel.
+
+        Without this, spectra produced before a restart could only be re-derived
+        by re-running segmentation.
+        """
+        import re
+
+        import pandas as pd
+
+        assert self._project is not None
+        path = art.resolve(self._project.root)
+        if not path.exists():
+            QMessageBox.warning(self, "打开光谱", f"文件不存在：{path}")
+            return
+        try:
+            # utf-8-sig: files written by our own exporters carry a BOM so
+            # Excel shows Chinese correctly, and the BOM would end up in the
+            # first column name otherwise.
+            frame = pd.read_csv(path, encoding="utf-8-sig")
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "打开光谱", f"{type(exc).__name__}: {exc}")
+            return
+
+        wl_cols: list[tuple[str, float]] = []
+        for column in frame.columns:
+            match = re.fullmatch(
+                r"(?:mean_)?([0-9]+(?:\.[0-9]+)?)\s*nm", str(column).strip()
+            )
+            if match:
+                wl_cols.append((column, float(match.group(1))))
+        wl: list[float] | None
+        if wl_cols:
+            matrix = frame[[c for c, _ in wl_cols]].to_numpy(dtype=np.float32)
+            wl = [value for _, value in wl_cols]
+        else:
+            band_cols = [c for c in frame.columns if re.fullmatch(r"b\d+", str(c).strip())]
+            numeric = frame[band_cols] if band_cols else frame.select_dtypes(include="number")
+            if numeric.shape[1] == 0:
+                QMessageBox.warning(self, "打开光谱", "CSV 里没有可用的波段列。")
+                return
+            matrix = numeric.to_numpy(dtype=np.float32)
+            wl = None
+
+        label_col = next(
+            (c for c in ("label", "class", "target") if c in frame.columns), None
+        )
+        labels = (
+            frame[label_col].astype(str).tolist()
+            if label_col is not None
+            else [str(i + 1) for i in range(len(frame))]
+        )
+        self.model_panel.bind(self._project, matrix, wl)
+        self.model_panel.set_labels(labels)
+        self.model_dock.raise_()
+        hint = f"（波长列：{wl[0]:.1f}–{wl[-1]:.1f} nm）" if wl else ""
+        self.statusBar().showMessage(
+            f"已载入光谱 {art.name}：{matrix.shape[0]} 条 × {matrix.shape[1]} 波段{hint}"
+        )
+
+    def _open_report_artifact(self, art: ArtifactRef) -> None:
+        assert self._project is not None
+        path = art.resolve(self._project.root)
+        if not path.exists():
+            QMessageBox.warning(self, "打开报告", f"文件不存在：{path}")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        self.statusBar().showMessage(f"已用浏览器打开 {path.name}")
 
     def _on_tab_changed(self, _: int) -> None:
         self._bind_panel(self.tabs.currentWidget())
@@ -616,6 +750,7 @@ class MainWindow(QMainWindow):
     def _delete_artifact(self, art_id: str) -> None:
         """Confirm and delete one artifact, optionally with its dependents."""
         if self._project is None:
+            QMessageBox.information(self, "需要项目", "请先用 File → Open Project… 打开一个项目。")
             return
         prj = self._project
         art = prj.get_artifact(art_id)
@@ -687,6 +822,7 @@ class MainWindow(QMainWindow):
 
     def _on_rename_selected(self) -> None:
         if self._project is None:
+            QMessageBox.information(self, "需要项目", "请先用 File → Open Project… 打开一个项目。")
             return
         art_id = self._selected_artifact_id()
         if art_id is None:
@@ -711,6 +847,7 @@ class MainWindow(QMainWindow):
     def _on_edit_wavelength(self) -> None:
         """Fix a wrong wavelength axis without deleting and re-importing."""
         if self._project is None:
+            QMessageBox.information(self, "需要项目", "请先用 File → Open Project… 打开一个项目。")
             return
         art_id = self._selected_artifact_id()
         if art_id is None:
@@ -758,6 +895,7 @@ class MainWindow(QMainWindow):
 
     def _on_show_properties(self) -> None:
         if self._project is None:
+            QMessageBox.information(self, "需要项目", "请先用 File → Open Project… 打开一个项目。")
             return
         art_id = self._selected_artifact_id()
         if art_id is None:
@@ -766,6 +904,10 @@ class MainWindow(QMainWindow):
         art = self._project.get_artifact(art_id)
         if art is None:
             return
+        self._show_artifact_properties(art_id, art)
+
+    def _show_artifact_properties(self, art_id: str, art: ArtifactRef) -> None:
+        assert self._project is not None
         path = art.resolve(self._project.root)
         lines = [
             f"名称：{art.name}",
@@ -799,6 +941,7 @@ class MainWindow(QMainWindow):
 
     def _on_reveal_selected(self) -> None:
         if self._project is None:
+            QMessageBox.information(self, "需要项目", "请先用 File → Open Project… 打开一个项目。")
             return
         art_id = self._selected_artifact_id()
         target = self._project.root
