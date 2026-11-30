@@ -237,6 +237,7 @@ def default_registry() -> StepRegistry:
     from plant_hsi.export.step import ExportCsvStep, ExportGeoTiffStep  # lazy, avoids cycle
     from plant_hsi.features.patchset_step import BuildPatchSetStep
     from plant_hsi.io.import_step import ImportDatasetStep
+    from plant_hsi.modeling.merge_step import MergeSpectraStep
     from plant_hsi.modeling.predict_step import PredictStep
     from plant_hsi.modeling.step import TrainModelStep
     from plant_hsi.report.step import BuildReportStep
@@ -248,6 +249,7 @@ def default_registry() -> StepRegistry:
     r.register(ThresholdStep())
     r.register(ConnectedComponentsStep())
     r.register(TrainModelStep())
+    r.register(MergeSpectraStep())
     r.register(PredictStep())
     r.register(BuildReportStep())
     r.register(ExportGeoTiffStep())

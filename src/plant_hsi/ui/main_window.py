@@ -15,6 +15,7 @@ import numpy as np
 from PySide6.QtCore import QPoint, Qt, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QScreen
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QDialog,
     QDockWidget,
@@ -187,6 +188,11 @@ class MainWindow(QMainWindow):
         a_reveal = QAction("Show in File &Manager", self)
         a_reveal.triggered.connect(self._on_reveal_selected)
         m_data.addAction(a_reveal)
+        m_data.addSeparator()
+        a_merge = QAction("&Merge Selected Spectra…", self)
+        a_merge.setToolTip("把选中的多个光谱表拼成一个，用于合并训练")
+        a_merge.triggered.connect(self._on_merge_spectra)
+        m_data.addAction(a_merge)
 
         m_seg = mb.addMenu("&Segment")
         a_save_mask = QAction("&Save Mask", self)
@@ -305,6 +311,7 @@ class MainWindow(QMainWindow):
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Resource", "Kind", "Size"])
         self.tree.setRootIsDecorated(True)
+        self.tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.tree.itemDoubleClicked.connect(lambda i, _: self._open_dataset_for_item(i))
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._on_tree_context_menu)
@@ -819,6 +826,55 @@ class MainWindow(QMainWindow):
         if not items:
             return None
         return self._artifact_id_for_item(items[0])
+
+    def _on_merge_spectra(self) -> None:
+        if self._project is None:
+            QMessageBox.information(
+                self, "合并光谱表", "请先用 File → Open Project… 打开一个项目。"
+            )
+            return
+        selected: list[ArtifactRef] = []
+        seen: set[str] = set()
+        for item in self.tree.selectedItems():
+            art_id = self._artifact_id_for_item(item)
+            if not art_id or art_id in seen:
+                continue
+            art = self._project.get_artifact(art_id)
+            if art is not None and art.kind == ArtifactKind.SPECTRA:
+                seen.add(art_id)
+                selected.append(art)
+        if len(selected) < 2:
+            QMessageBox.information(
+                self,
+                "合并光谱表",
+                "请按住 Ctrl 或 Shift，在左侧资源树里选中至少 2 个光谱表"
+                "（Kind 列为 spectra）。",
+            )
+            return
+        try:
+            result = self._project.run_step("spectra.merge", selected, params={})
+            if not result.ok:
+                raise RuntimeError(result.run.error or "合并失败")
+            outputs = result.outputs
+            if result.skipped:
+                outputs = self._project.find_cached_outputs(
+                    "spectra.merge", selected, params={}
+                )
+            merged = outputs[0] if outputs else None
+            if merged is None:
+                raise RuntimeError("合并未返回结果")
+            self._refresh_resource_tree()
+            meta = merged.metadata or {}
+            self.statusBar().showMessage(f"已合并 {len(selected)} 个光谱表 → {merged.name}")
+            QMessageBox.information(
+                self,
+                "合并完成",
+                f"已生成 {merged.name}\n"
+                f"{meta.get('n_samples', '?')} 条 × {meta.get('n_bands', '?')} 波段\n\n"
+                "在资源树里双击它即可载入建模面板。",
+            )
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "合并失败", str(exc))
 
     def _on_rename_selected(self) -> None:
         if self._project is None:
