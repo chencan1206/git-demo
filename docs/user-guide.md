@@ -174,6 +174,18 @@ my-project/
   光谱来自哪个数据集；原表若有 `label` 列会一起保留。
 - 合并结果登记为一个新的 SPECTRA 产物，双击即可载入建模面板。
 
+### 5.4 通过 step 追溯导出
+
+项目里的掩膜和光谱表除了面板按钮直接写文件外，现在也能通过 Data 菜单走正式 step，
+每次导出都登记在 `runs/` 里，可以查"这个 GeoTIFF/CSV 是哪次 run 产生的、上游是谁"。
+
+| 要导出的产物 | 入口 | 走的 step |
+|---|---|---|
+| 选中的掩膜（MASK，zarr） | **Data → 导出选中掩膜为 GeoTIFF…** | `export.geotiff` |
+| 选中的光谱表（SPECTRA，CSV） | **Data → 导出选中光谱为 CSV…** | `export.csv` |
+
+两个 step 都会新建一个 `OTHER` 产物并写入 runs 表，资源树会自动刷新。
+
 ---
 
 ## 6. 分割与 ROI

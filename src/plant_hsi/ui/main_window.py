@@ -193,6 +193,15 @@ class MainWindow(QMainWindow):
         a_merge.setToolTip("把选中的多个光谱表拼成一个，用于合并训练")
         a_merge.triggered.connect(self._on_merge_spectra)
         m_data.addAction(a_merge)
+        m_data.addSeparator()
+        a_export_mask = QAction("导出选中掩膜为 GeoTIFF…", self)
+        a_export_mask.setToolTip("把资源树中选中的掩膜（MASK）导出为 .tif，用于 GIS 或外部软件")
+        a_export_mask.triggered.connect(self._on_export_mask_geotiff)
+        m_data.addAction(a_export_mask)
+        a_export_spectra = QAction("导出选中光谱为 CSV…", self)
+        a_export_spectra.setToolTip("把资源树中选中的光谱表（SPECTRA）导出为 UTF-8 BOM CSV")
+        a_export_spectra.triggered.connect(self._on_export_spectra_csv)
+        m_data.addAction(a_export_spectra)
 
         m_seg = mb.addMenu("&Segment")
         a_save_mask = QAction("&Save Mask", self)
@@ -875,6 +884,116 @@ class MainWindow(QMainWindow):
             )
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "合并失败", str(exc))
+
+    def _selected_artifacts_of_kind(self, kind: ArtifactKind) -> list[ArtifactRef]:
+        assert self._project is not None
+        seen: set[str] = set()
+        out: list[ArtifactRef] = []
+        for item in self.tree.selectedItems():
+            art_id = self._artifact_id_for_item(item)
+            if not art_id or art_id in seen:
+                continue
+            art = self._project.get_artifact(art_id)
+            if art is not None and art.kind == kind:
+                seen.add(art_id)
+                out.append(art)
+        return out
+
+    def _on_export_mask_geotiff(self) -> None:
+        if self._project is None:
+            QMessageBox.information(
+                self, "导出 GeoTIFF", "请先用 File → Open Project… 打开一个项目。"
+            )
+            return
+        masks = self._selected_artifacts_of_kind(ArtifactKind.MASK)
+        if not masks:
+            QMessageBox.information(
+                self,
+                "导出 GeoTIFF",
+                "请在左侧资源树里选中至少一个掩膜（Kind 列为 mask）。",
+            )
+            return
+        exported: list[Path] = []
+        errors: list[tuple[str, str]] = []
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            for mask in masks:
+                try:
+                    result = self._project.run_step(
+                        "export.geotiff", [mask], params={"dtype": "uint16"}
+                    )
+                    if not result.ok:
+                        raise RuntimeError(result.run.error or "export.geotiff failed")
+                    outputs = result.outputs
+                    if result.skipped:
+                        outputs = self._project.find_cached_outputs(
+                            "export.geotiff", [mask], params={"dtype": "uint16"}
+                        )
+                    if outputs:
+                        exported.append(outputs[0].resolve(self._project.root))
+                except Exception as exc:  # noqa: BLE001
+                    errors.append((mask.name, str(exc)))
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._refresh_resource_tree()
+        if errors:
+            QMessageBox.warning(
+                self,
+                "导出完成（有错误）",
+                f"成功 {len(exported)} 个，失败 {len(errors)} 个。\n\n"
+                + "\n".join(f"• {n}: {e}" for n, e in errors[:5]),
+            )
+        elif exported:
+            self.statusBar().showMessage(
+                f"已通过 export.geotiff 导出 {len(exported)} 个掩膜"
+            )
+
+    def _on_export_spectra_csv(self) -> None:
+        if self._project is None:
+            QMessageBox.information(
+                self, "导出 CSV", "请先用 File → Open Project… 打开一个项目。"
+            )
+            return
+        specs = self._selected_artifacts_of_kind(ArtifactKind.SPECTRA)
+        if not specs:
+            QMessageBox.information(
+                self,
+                "导出 CSV",
+                "请在左侧资源树里选中至少一个光谱表（Kind 列为 spectra）。",
+            )
+            return
+        exported: list[Path] = []
+        errors: list[tuple[str, str]] = []
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            for spec in specs:
+                try:
+                    result = self._project.run_step("export.csv", [spec], params={})
+                    if not result.ok:
+                        raise RuntimeError(result.run.error or "export.csv failed")
+                    outputs = result.outputs
+                    if result.skipped:
+                        outputs = self._project.find_cached_outputs(
+                            "export.csv", [spec], params={}
+                        )
+                    if outputs:
+                        exported.append(outputs[0].resolve(self._project.root))
+                except Exception as exc:  # noqa: BLE001
+                    errors.append((spec.name, str(exc)))
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._refresh_resource_tree()
+        if errors:
+            QMessageBox.warning(
+                self,
+                "导出完成（有错误）",
+                f"成功 {len(exported)} 个，失败 {len(errors)} 个。\n\n"
+                + "\n".join(f"• {n}: {e}" for n, e in errors[:5]),
+            )
+        elif exported:
+            self.statusBar().showMessage(
+                f"已通过 export.csv 导出 {len(exported)} 个光谱表"
+            )
 
     def _on_rename_selected(self) -> None:
         if self._project is None:
