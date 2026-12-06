@@ -50,6 +50,7 @@ def train_model(
     cv_folds: int = 5,
     seed: int = 0,
     feature_names: list[str] | None = None,
+    split: DataSplit | None = None,
 ) -> TrainingResult:
     """Split, fit, predict and score a model.
 
@@ -73,13 +74,17 @@ def train_model(
         if classes.size < 2:
             raise ValueError("classification needs at least 2 classes")
 
-    split = split_indices(
-        x.shape[0],
-        test_size=test_size,
-        val_size=val_size,
-        seed=seed,
-        stratify=target if task == CLASSIFICATION else None,
-    )
+    # When the caller pre-fits preprocessing on the training split, it must
+    # pass the exact same split here so the fitted statistics line up with the
+    # rows the model actually trains on.
+    if split is None:
+        split = split_indices(
+            x.shape[0],
+            test_size=test_size,
+            val_size=val_size,
+            seed=seed,
+            stratify=target if task == CLASSIFICATION else None,
+        )
     x_train, y_train = x[split.train], target[split.train]
     x_test, y_test = x[split.test], target[split.test]
 

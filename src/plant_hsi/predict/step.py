@@ -44,6 +44,7 @@ class InferMapStep(Step):
         self,
         inputs: list[ArtifactRef],
         out_dir: Path,
+        project_root: Path,
         params: dict[str, Any],
         seed: int,
     ) -> list[ArtifactRef]:
@@ -52,7 +53,7 @@ class InferMapStep(Step):
         if model_art is None or cube_art is None:
             raise ValueError("predict.map expects a MODEL and a CUBE input")
 
-        root = out_dir.parent
+        root = project_root
         bundle = load_bundle(model_art.resolve(root))
         cube = _read_cube(cube_art, root)
         card = bundle.get("card") or {}

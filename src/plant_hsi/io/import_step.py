@@ -39,13 +39,14 @@ class ImportDatasetStep(Step):
         self,
         inputs: list[ArtifactRef],
         out_dir: Path,
+        project_root: Path,
         params: dict,
         seed: int,
     ) -> list[ArtifactRef]:
         if len(inputs) != 1:
             raise ValueError(f"expected 1 input RAW artifact, got {len(inputs)}")
 
-        src = inputs[0].resolve(out_dir.parent)
+        src = inputs[0].resolve(project_root)
         if not src.exists():
             raise FileNotFoundError(f"source missing: {src}")
 
@@ -88,7 +89,7 @@ class ImportDatasetStep(Step):
             id="",
             kind=ArtifactKind.CUBE,
             name=src.stem,
-            uri=str(zarr_dir.relative_to(out_dir.parent)).replace("\\", "/"),
+            uri=str(zarr_dir.relative_to(project_root)).replace("\\", "/"),
             parents=[inputs[0].id],
             metadata={
                 "shape": list(spec.shape),

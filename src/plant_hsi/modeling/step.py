@@ -91,13 +91,14 @@ class TrainModelStep(Step):
         self,
         inputs: list[ArtifactRef],
         out_dir: Path,
+        project_root: Path,
         params: dict[str, Any],
         seed: int,
     ) -> list[ArtifactRef]:
         if len(inputs) != 1:
             raise ValueError(f"ml.train expects 1 SPECTRA input, got {len(inputs)}")
         table_art = inputs[0]
-        root = out_dir.parent
+        root = project_root
         df = load_table(table_art.resolve(root))
 
         label_column = resolve_label_column(df, params.get("label_column"))
@@ -106,11 +107,30 @@ class TrainModelStep(Step):
         y = df[label_column].to_numpy()
 
         chain_snapshot = params.get("preprocess_chain") or None
-        if chain_snapshot:
-            x = PreprocessChain.from_dict(chain_snapshot).apply(x)
-
         task = str(params.get("task", CLASSIFICATION))
         algorithm = str(params.get("algorithm", "rf"))
+
+        # Split first, then fit any batch-statistic preprocessing ONLY on the
+        # training rows and freeze it. Otherwise (a) test/validation statistics
+        # leak into training and (b) single-spectrum inference re-derives its
+        # own mean/std, so the model sees a different scale than at train time.
+        from plant_hsi.modeling.split import split_indices
+
+        data_split = split_indices(
+            x.shape[0],
+            test_size=float(params.get("test_size", 0.2)),
+            val_size=float(params.get("val_size", 0.0)),
+            seed=seed,
+            stratify=y if task == CLASSIFICATION else None,
+        )
+
+        fitted_chain = None
+        if chain_snapshot:
+            fitted_chain = PreprocessChain.from_dict(chain_snapshot).fit(
+                x[data_split.train]
+            )
+            x = fitted_chain.apply(x)
+
         result = train_model(
             x,
             y,
@@ -122,6 +142,7 @@ class TrainModelStep(Step):
             cv_folds=int(params.get("cv_folds", 5)),
             seed=seed,
             feature_names=feature_columns,
+            split=data_split,
         )
 
         fp = fingerprint(self.name, inputs, params, seed)
@@ -161,6 +182,7 @@ class TrainModelStep(Step):
             feature_names=result.feature_names,
             classes=result.classes,
             preprocess_chain=chain_snapshot,
+            preprocess_fitted=fitted_chain.to_dict() if fitted_chain else None,
         )
         write_json(card_path, jsonable(card.to_dict()))
 

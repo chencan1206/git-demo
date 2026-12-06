@@ -67,6 +67,7 @@ class BuildPatchSetStep(Step):
         self,
         inputs: list[ArtifactRef],
         out_dir: Path,
+        project_root: Path,
         params: dict[str, Any],
         seed: int,
     ) -> list[ArtifactRef]:
@@ -77,7 +78,7 @@ class BuildPatchSetStep(Step):
         if mask_art is None:
             raise ValueError("features.patchset expects a MASK/label-map input")
 
-        root = out_dir.parent
+        root = project_root
         cube, wavelength = _read_cube(cube_art, root)
         labels = _read_label_map(mask_art.resolve(root), int(params.get("min_area", 20)))
         if labels.shape != cube.shape[:2]:

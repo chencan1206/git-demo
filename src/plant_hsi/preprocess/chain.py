@@ -41,6 +41,55 @@ OPS: dict[str, tuple[str, Applier]] = {
     "vector_normalize": ("矢量归一化", vector_normalize),
 }
 
+#: Operators that compute statistics from the batch they are applied to.
+#: Their statistics MUST be fitted on the training split only and then frozen,
+#: otherwise (a) test/validation statistics leak into training and (b) a
+#: single-spectrum prediction re-derives its own mean/std and the model sees a
+#: totally different scale than during training. Everything else (snv,
+#: vector_normalize, smoothing, derivatives) is per-sample and never leaks.
+_FITTABLE = {"mean_center", "standardize", "min_max", "msc"}
+
+
+def _fit_state(kind: str, x: np.ndarray, params: dict[str, Any]) -> dict[str, Any] | None:
+    """Compute the frozen statistics for one fittable op on ``x``."""
+    if kind == "mean_center":
+        return {"mean": np.asarray(x, dtype=np.float64).mean(axis=0).tolist()}
+    if kind == "standardize":
+        arr = np.asarray(x, dtype=np.float64)
+        return {"mean": arr.mean(axis=0).tolist(), "std": arr.std(axis=0).tolist()}
+    if kind == "min_max":
+        arr = np.asarray(x, dtype=np.float64)
+        return {"min": arr.min(axis=0).tolist(), "max": arr.max(axis=0).tolist()}
+    if kind == "msc":
+        return {"reference": np.asarray(x, dtype=np.float64).mean(axis=0).tolist()}
+    return None
+
+
+def _transform(
+    kind: str, x: np.ndarray, state: dict[str, Any] | None, params: dict[str, Any]
+) -> np.ndarray:
+    """Apply one op, using frozen ``state`` for fittable ops when present."""
+    if kind not in _FITTABLE or state is None:
+        return OPS[kind][1](x, **params)
+    arr = np.asarray(x, dtype=np.float64)
+    if kind == "mean_center":
+        return (arr - np.asarray(state["mean"], dtype=np.float64)).astype(np.float32)
+    if kind == "standardize":
+        eps = float(params.get("eps", 1e-8))
+        mean = np.asarray(state["mean"], dtype=np.float64)
+        std = np.asarray(state["std"], dtype=np.float64)
+        return ((arr - mean) / (std + eps)).astype(np.float32)
+    if kind == "min_max":
+        eps = float(params.get("eps", 1e-8))
+        a, b = (float(v) for v in params.get("feature_range", (0.0, 1.0)))
+        lo = np.asarray(state["min"], dtype=np.float64)
+        hi = np.asarray(state["max"], dtype=np.float64)
+        return ((arr - lo) / (hi - lo + eps) * (b - a) + a).astype(np.float32)
+    if kind == "msc":
+        ref = np.asarray(state["reference"], dtype=np.float64)
+        return msc(arr, reference=ref, **params)
+    raise ValueError(f"unknown fittable op {kind!r}")  # pragma: no cover
+
 
 @dataclass(frozen=True)
 class PreprocessOp:
@@ -173,6 +222,27 @@ class PreprocessChain:
         report.out_of_range_after = int(np.sum((out < 0) | (out > 1)))
         return out, report
 
+    # ------------------------------------------------------------ fit
+    def fit(self, spectra: NDArray[np.floating]) -> FittedPreprocessChain:
+        """Fit fittable ops on ``spectra`` (the training split) and return a
+        chain whose :meth:`FittedPreprocessChain.apply` freezes those stats.
+
+        The forward pass is simulated left-to-right so each op sees the output
+        of the previous one, exactly as :meth:`apply` will at inference time.
+        Per-sample ops (snv, smoothing, ...) carry no state.
+        """
+        cur = np.asarray(spectra, dtype=np.float32)
+        if cur.ndim != 2:
+            raise ValueError(f"expected 2-D (samples, bands), got shape {cur.shape}")
+        states: list[dict[str, Any] | None] = []
+        for op in self.ops:
+            state = _fit_state(op.kind, cur, op.params)
+            states.append(state)
+            cur = _transform(op.kind, cur, state, op.params)
+            if not np.isfinite(cur).all():
+                raise ValueError(f"step {op.describe()!r} produced non-finite values")
+        return FittedPreprocessChain(list(self.ops), states)
+
     # ------------------------------------------------------------ snapshot
     def to_dict(self) -> dict[str, Any]:
         return {"version": 1, "ops": [op.to_dict() for op in self.ops]}
@@ -180,6 +250,51 @@ class PreprocessChain:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PreprocessChain:
         return cls([PreprocessOp.from_dict(item) for item in data.get("ops", [])])
+
+    def describe(self) -> list[str]:
+        return [op.describe() for op in self.ops]
+
+
+class FittedPreprocessChain:
+    """A :class:`PreprocessChain` with per-op statistics frozen from fitting.
+
+    ``apply`` replays every op with the stored statistics for fittable ops
+    (mean/std/min-max/msc reference), so validation, test and single-spectrum
+    inference see the exact same scaling the model was trained on — no batch
+    statistics leak and no single-sample degeneracy.
+    """
+
+    def __init__(
+        self, ops: list[PreprocessOp], states: list[dict[str, Any] | None]
+    ) -> None:
+        self.ops: list[PreprocessOp] = list(ops)
+        self.states: list[dict[str, Any] | None] = [
+            dict(s) if s else None for s in states
+        ]
+
+    def apply(self, spectra: NDArray[np.floating]) -> NDArray[np.float32]:
+        cur = np.asarray(spectra, dtype=np.float32)
+        if cur.ndim != 2:
+            raise ValueError(f"expected 2-D (samples, bands), got shape {cur.shape}")
+        for op, state in zip(self.ops, self.states, strict=False):
+            cur = _transform(op.kind, cur, state, op.params)
+            if not np.isfinite(cur).all():
+                raise ValueError(f"step {op.describe()!r} produced non-finite values")
+        return cur.astype(np.float32, copy=False)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": 1,
+            "ops": [op.to_dict() for op in self.ops],
+            "states": [dict(s) if s else None for s in self.states],
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> FittedPreprocessChain:
+        return cls(
+            [PreprocessOp.from_dict(o) for o in data.get("ops", [])],
+            [dict(s) if s else None for s in data.get("states", [])],
+        )
 
     def describe(self) -> list[str]:
         return [op.describe() for op in self.ops]

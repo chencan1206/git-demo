@@ -34,6 +34,7 @@ class BuildReportStep(Step):
         self,
         inputs: list[ArtifactRef],
         out_dir: Path,
+        project_root: Path,
         params: dict[str, Any],
         seed: int,
     ) -> list[ArtifactRef]:
@@ -41,7 +42,7 @@ class BuildReportStep(Step):
         if model_art is None:
             raise ValueError("report.build expects a MODEL input")
 
-        root = out_dir.parent
+        root = project_root
         meta = model_art.metadata or {}
         card = self._card(model_art, root, meta)
         metrics_payload = self._metrics_payload(model_art, root, meta, card)

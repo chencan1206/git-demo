@@ -68,8 +68,14 @@ def save_bundle(
     feature_names: list[str],
     classes: list[str] | None = None,
     preprocess_chain: dict[str, Any] | None = None,
+    preprocess_fitted: dict[str, Any] | None = None,
 ) -> Path:
-    """Persist estimator + inference metadata via joblib."""
+    """Persist estimator + inference metadata via joblib.
+
+    ``preprocess_chain`` is the human-readable op snapshot (for the model
+    card); ``preprocess_fitted`` holds the statistics fitted on the training
+    split so inference can replay the exact same scaling.
+    """
     import joblib
 
     out = Path(path)
@@ -81,6 +87,7 @@ def save_bundle(
         "feature_names": list(feature_names),
         "classes": list(classes or []),
         "preprocess_chain": preprocess_chain,
+        "preprocess_fitted": preprocess_fitted,
         "model": model,
     }
     joblib.dump(bundle, out)
@@ -123,7 +130,19 @@ def predict_proba_bundle(
 def apply_bundle_preprocess(
     bundle: dict[str, Any], spectra: NDArray[np.floating]
 ) -> NDArray[np.floating]:
-    """Replay the bundle's preprocessing chain (no-op when absent)."""
+    """Replay the bundle's preprocessing (no-op when absent).
+
+    New bundles carry ``preprocess_fitted`` — statistics frozen on the
+    training split — which is what must be used at inference so a single
+    spectrum is not re-standardised against itself. Old bundles (trained
+    before this fix) only have the stateless ``preprocess_chain`` snapshot;
+    for those we fall back to the original behaviour to stay compatible.
+    """
+    fitted = bundle.get("preprocess_fitted")
+    if fitted:
+        from plant_hsi.preprocess import FittedPreprocessChain
+
+        return np.asarray(FittedPreprocessChain.from_dict(fitted).apply(spectra), dtype=np.float64)
     snapshot = bundle.get("preprocess_chain")
     if not snapshot:
         return np.asarray(spectra)

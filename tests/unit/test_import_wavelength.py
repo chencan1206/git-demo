@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -34,6 +35,12 @@ def _project_with_mat(tmp_path, bands: int = 4) -> tuple[Project, ArtifactRef]:
     return prj, raw
 
 
+def _spec_path_for(cube_art: ArtifactRef, prj: Project) -> Path:
+    """The ``*.spec.json`` sidecar stored next to an imported CUBE zarr dir."""
+    zarr_dir = cube_art.resolve(prj.root)
+    return zarr_dir.parent / f"{zarr_dir.stem}.spec.json"
+
+
 # ------------------------------------------------------------------ pure logic
 
 
@@ -59,7 +66,7 @@ def test_import_step_expands_start_and_step_to_band_count(tmp_path) -> None:
             params={"wavelength_start_nm": 400.0, "wavelength_step_nm": 3.0},
         )
         assert result.ok, result.run.error
-        spec = json.loads((prj.root / "runs" / "scene.spec.json").read_text(encoding="utf-8"))
+        spec = json.loads(_spec_path_for(result.outputs[0], prj).read_text(encoding="utf-8"))
         assert spec["wavelength_nm"] == [400.0, 403.0, 406.0, 409.0]
         assert "start 400 nm" in spec["notes"]
         assert "auto-assumed" not in spec["notes"]
@@ -78,7 +85,7 @@ def test_import_step_uses_file_band_count_not_dialog_guess(tmp_path) -> None:
             params={"wavelength_start_nm": 500.0, "wavelength_step_nm": 10.0},
         )
         assert result.ok, result.run.error
-        spec = json.loads((prj.root / "runs" / "scene.spec.json").read_text(encoding="utf-8"))
+        spec = json.loads(_spec_path_for(result.outputs[0], prj).read_text(encoding="utf-8"))
         assert spec["wavelength_nm"] == [500.0, 510.0, 520.0, 530.0, 540.0, 550.0]
     finally:
         prj.close()
@@ -89,7 +96,7 @@ def test_import_step_without_wavelength_params_keeps_default_guess(tmp_path) -> 
     try:
         result = prj.run_step("io.import_dataset", [raw])
         assert result.ok, result.run.error
-        spec = json.loads((prj.root / "runs" / "scene.spec.json").read_text(encoding="utf-8"))
+        spec = json.loads(_spec_path_for(result.outputs[0], prj).read_text(encoding="utf-8"))
         assert spec["wavelength_nm"][0] == pytest.approx(400.0)
         assert spec["wavelength_nm"][-1] == pytest.approx(950.0)
     finally:
@@ -160,7 +167,8 @@ def test_main_window_import_passes_dialog_values_to_step(
         assert worker is not None, "import should run on a background worker"
         assert worker.wait(15000)
         qapp.processEvents()
-        spec = json.loads((prj.root / "runs" / "scene.spec.json").read_text(encoding="utf-8"))
+        cubes = [a for a in prj.list_artifacts() if a.kind == ArtifactKind.CUBE]
+        spec = json.loads(_spec_path_for(cubes[-1], prj).read_text(encoding="utf-8"))
         assert spec["wavelength_nm"] == [700.0, 704.0, 708.0]
         assert "起始 700 nm" in window.statusBar().currentMessage()
     finally:

@@ -23,6 +23,18 @@ from typing import Any
 from plant_hsi.core.artifact import ArtifactKind, ArtifactRef, compute_file_hash
 from plant_hsi.core.run import RunRecord, RunStatus
 
+
+def _run_subdir_name(step_name: str, cache_key: str) -> str:
+    """Stable, human-readable, collision-resistant subdirectory for one run.
+
+    The prefix keeps different steps apart; the 64-bit cache-key suffix keeps
+    runs of the *same* step with different inputs/params/seed apart, so no two
+    runs ever write to the same file.
+    """
+    safe = step_name.replace(".", "_")
+    return f"{safe}_{cache_key[:16]}"
+
+
 # ---------------------------------------------------------------------- Step
 
 
@@ -82,10 +94,20 @@ class Step(abc.ABC):
         run = RunRecord(id="", step=self.name, params=params, seed=seed, status=RunStatus.RUNNING)
         run.mark_running()
 
+        # Every execution writes into an isolated subdirectory keyed by the
+        # cache key, so runs with different inputs/params/seed can never
+        # overwrite each other's files — and deleting one artifact's directory
+        # never wipes the shared ``runs/`` tree (the old P0 data-loss bug).
+        # Cache markers stay in the shared ``out_dir/.cache`` so identical
+        # runs still short-circuit without recomputing.
+        project_root = out_dir.parent
+        run_dir = out_dir / _run_subdir_name(self.name, cache_key)
+        run_dir.mkdir(parents=True, exist_ok=True)
+
         try:
-            outputs = self._execute(inputs, out_dir, params, seed)
+            outputs = self._execute(inputs, run_dir, project_root, params, seed)
             for o in outputs:
-                o.hash = o.hash or compute_file_hash(o.resolve(out_dir.parent))
+                o.hash = o.hash or compute_file_hash(o.resolve(project_root))
             run.mark_succeeded()
             run.output_artifacts = [o.id for o in outputs]
             self._write_cache_marker(out_dir, cache_key)
@@ -100,12 +122,19 @@ class Step(abc.ABC):
         self,
         inputs: list[ArtifactRef],
         out_dir: Path,
+        project_root: Path,
         params: dict[str, Any],
         seed: int,
     ) -> list[ArtifactRef]:
-        """Produce new artifacts under ``out_dir``. Subclasses must create
-        their own IDs via :meth:`StepRegistry.new_artifact_id` when run
-        inside a project; otherwise the IDs are placeholders."""
+        """Produce new artifacts under ``out_dir``.
+
+        ``out_dir`` is an isolated per-run subdirectory (unique per cache key);
+        ``project_root`` is the workspace root for resolving input artifact
+        URIs and for building the relative output URIs registered in the DB.
+        Subclasses must create their own IDs via
+        :meth:`StepRegistry.new_artifact_id` when run inside a project;
+        otherwise the IDs are placeholders.
+        """
         ...
 
     # -- internals ---------------------------------------------------------
@@ -174,6 +203,7 @@ class CopyDatasetStep(Step):
         self,
         inputs: list[ArtifactRef],
         out_dir: Path,
+        project_root: Path,
         params: dict[str, Any],
         seed: int,
     ) -> list[ArtifactRef]:
@@ -182,7 +212,7 @@ class CopyDatasetStep(Step):
         out_dir.mkdir(parents=True, exist_ok=True)
         out: list[ArtifactRef] = []
         for i, src in enumerate(inputs):
-            src_path = src.resolve(out_dir.parent)
+            src_path = src.resolve(project_root)
             if not src_path.exists():
                 raise FileNotFoundError(f"source artifact missing: {src_path}")
             dst_path = out_dir / src.name
@@ -193,7 +223,7 @@ class CopyDatasetStep(Step):
                     id=f"_copy_{i}",
                     kind=ArtifactKind.RAW,
                     name=dst_path.name,
-                    uri=str(dst_path.relative_to(out_dir.parent)).replace("\\", "/"),
+                    uri=str(dst_path.relative_to(project_root)).replace("\\", "/"),
                     hash=h,
                     size=dst_path.stat().st_size,
                     parents=[src.id],

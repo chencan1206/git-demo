@@ -9,6 +9,7 @@ import pytest
 from scipy.signal import savgol_filter
 
 from plant_hsi.preprocess import (
+    FittedPreprocessChain,
     PreprocessChain,
     PreprocessOp,
     fractional_derivative,
@@ -182,3 +183,38 @@ def test_chain_performance_on_1000x300() -> None:
     assert out.shape == x.shape
     assert np.isfinite(out).all()
     assert elapsed < 2.0, f"chain took {elapsed:.2f}s (> 2 s)"
+
+
+# ------------------------------------------- fitted chain (P0: no leakage)
+def test_fitted_standardize_uses_train_stats_not_inference_stats() -> None:
+    rng = np.random.default_rng(21)
+    train = rng.normal(loc=[100.0, 0.0], scale=[5.0, 5.0], size=(60, 2))
+    fitted = PreprocessChain([PreprocessOp("standardize")]).fit(train)
+
+    # A single far-away spectrum must be transformed against the TRAIN mean/std,
+    # not its own (which would give all zeros — the single-sample degeneracy).
+    single = np.array([[1000.0, 1000.0]], dtype=np.float64)
+    out = fitted.apply(single)
+    mean = train.mean(axis=0)
+    std = train.std(axis=0)
+    np.testing.assert_allclose(out[0], (single[0] - mean) / (std + 1e-8), atol=1e-4)
+    assert not np.allclose(out, 0)
+
+
+def test_fitted_chain_round_trips_through_dict() -> None:
+    x = _spectra(6, 12, seed=22)
+    chain = PreprocessChain([PreprocessOp("snv"), PreprocessOp("standardize")])
+    fitted = chain.fit(x)
+    restored = FittedPreprocessChain.from_dict(fitted.to_dict())
+    assert restored.describe() == fitted.describe()
+    np.testing.assert_allclose(restored.apply(x), fitted.apply(x), atol=1e-6)
+
+
+def test_stateless_chain_fit_matches_plain_apply() -> None:
+    # snv is per-sample and carries no fitted state; fit().apply() must equal
+    # apply() so GUI previews and inference stay consistent.
+    x = _spectra(5, 10, seed=23)
+    chain = PreprocessChain([PreprocessOp("snv")])
+    fitted = chain.fit(x)
+    np.testing.assert_allclose(fitted.apply(x), chain.apply(x), atol=1e-6)
+    assert all(state is None for state in fitted.states)

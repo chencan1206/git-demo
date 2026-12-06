@@ -34,6 +34,7 @@ class TrainDC2NetStep(Step):
         self,
         inputs: list[ArtifactRef],
         out_dir: Path,
+        project_root: Path,
         params: dict[str, Any],
         seed: int,
     ) -> list[ArtifactRef]:
@@ -44,7 +45,7 @@ class TrainDC2NetStep(Step):
             raise ValueError("dl.train expects a patchset artifact as input")
         resume_art = next((a for a in inputs if a.kind == ArtifactKind.MODEL), None)
 
-        root = out_dir.parent
+        root = project_root
         ps = PatchSet.load(patch_art.resolve(root))
         classes = ps.classes
         label_index = {name: i for i, name in enumerate(classes)}

@@ -335,8 +335,9 @@ def test_import_dataset_step_creates_artifacts_and_hits_cache(tmp_path: Path) ->
         assert output.metadata["health_ok"] is True
         assert output.resolve(prj.root).is_dir()
 
-        spec = json.loads((prj.root / "runs" / "scene.spec.json").read_text(encoding="utf-8"))
-        health = json.loads((prj.root / "runs" / "scene.health.json").read_text(encoding="utf-8"))
+        zarr_dir = output.resolve(prj.root)
+        spec = json.loads((zarr_dir.parent / f"{zarr_dir.stem}.spec.json").read_text(encoding="utf-8"))
+        health = json.loads((zarr_dir.parent / f"{zarr_dir.stem}.health.json").read_text(encoding="utf-8"))
         assert spec["wavelength_nm"] == params["wavelength_nm"]
         assert health["ok"] is True
 

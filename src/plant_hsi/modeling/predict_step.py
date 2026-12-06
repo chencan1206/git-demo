@@ -49,6 +49,7 @@ class PredictStep(Step):
         self,
         inputs: list[ArtifactRef],
         out_dir: Path,
+        project_root: Path,
         params: dict[str, Any],
         seed: int,
     ) -> list[ArtifactRef]:
@@ -57,7 +58,7 @@ class PredictStep(Step):
         if model_art is None or table_art is None:
             raise ValueError("ml.predict expects one MODEL and one SPECTRA artifact")
 
-        root = out_dir.parent
+        root = project_root
         bundle = load_bundle(model_art.resolve(root))
         df = load_table(table_art.resolve(root))
 

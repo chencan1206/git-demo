@@ -10,6 +10,7 @@ from __future__ import annotations
 from plant_hsi.preprocess.chain import (
     OPS,
     ChainReport,
+    FittedPreprocessChain,
     PreprocessChain,
     PreprocessOp,
 )
@@ -26,6 +27,7 @@ from plant_hsi.preprocess.smoothing import moving_average, savitzky_golay
 __all__ = [
     "OPS",
     "ChainReport",
+    "FittedPreprocessChain",
     "PreprocessChain",
     "PreprocessOp",
     "fractional_derivative",

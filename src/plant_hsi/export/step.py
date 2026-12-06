@@ -29,13 +29,14 @@ class ExportGeoTiffStep(Step):
         self,
         inputs: list[ArtifactRef],
         out_dir: Path,
+        project_root: Path,
         params: dict[str, Any],
         seed: int,
     ) -> list[ArtifactRef]:
         mask_art = next((a for a in inputs if a.kind == ArtifactKind.MASK), None)
         if mask_art is None:
             raise ValueError("export.geotiff expects a MASK input")
-        root = out_dir.parent
+        root = project_root
 
         import zarr
 
@@ -78,13 +79,14 @@ class ExportCsvStep(Step):
         self,
         inputs: list[ArtifactRef],
         out_dir: Path,
+        project_root: Path,
         params: dict[str, Any],
         seed: int,
     ) -> list[ArtifactRef]:
         if len(inputs) != 1:
             raise ValueError(f"export.csv expects 1 input, got {len(inputs)}")
         art = inputs[0]
-        root = out_dir.parent
+        root = project_root
         df = load_table(art.resolve(root))
         fp = fingerprint(self.name, inputs, params, seed)
         out_path = out_dir / f"{art.name}_{fp}.csv"

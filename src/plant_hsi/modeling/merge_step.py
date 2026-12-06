@@ -49,12 +49,13 @@ class MergeSpectraStep(Step):
         self,
         inputs: list[ArtifactRef],
         out_dir: Path,
+        project_root: Path,
         params: dict[str, Any],
         seed: int,
     ) -> list[ArtifactRef]:
         if len(inputs) < 2:
             raise ValueError("合并光谱表至少需要 2 个输入")
-        root = out_dir.parent
+        root = project_root
         band_columns: list[str] | None = None
         wavelengths: list[float] | None = None
         frames: list[pd.DataFrame] = []

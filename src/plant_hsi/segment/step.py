@@ -100,13 +100,14 @@ class ThresholdStep(Step):
         self,
         inputs: list[ArtifactRef],
         out_dir: Path,
+        project_root: Path,
         params: dict[str, Any],
         seed: int,
     ) -> list[ArtifactRef]:
         if len(inputs) != 1:
             raise ValueError(f"expected 1 CUBE input, got {len(inputs)}")
 
-        cube, _ = _read_cube(inputs[0], out_dir.parent)
+        cube, _ = _read_cube(inputs[0], project_root)
         h, w, b = cube.shape
 
         # 1. Reference spectrum
@@ -176,7 +177,7 @@ class ThresholdStep(Step):
             id="",
             kind=ArtifactKind.MASK,
             name=f"{base}_mask",
-            uri=str(mask_path.relative_to(out_dir.parent)).replace("\\", "/"),
+            uri=str(mask_path.relative_to(project_root)).replace("\\", "/"),
             parents=[inputs[0].id],
             metadata={
                 "shape": list(mask.shape),
@@ -216,13 +217,13 @@ class ConnectedComponentsStep(Step):
         self,
         inputs: list[ArtifactRef],
         out_dir: Path,
+        project_root: Path,
         params: dict[str, Any],
         seed: int,
     ) -> list[ArtifactRef]:
         if len(inputs) < 1:
             raise ValueError("expected at least a MASK input")
 
-        project_root = out_dir.parent
         mask_art = inputs[0]
         mask_dir = mask_art.resolve(project_root)
         mask_arr = np.asarray(zarr.open_array(str(mask_dir), mode="r")[:]).astype(np.uint8)

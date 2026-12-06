@@ -33,7 +33,7 @@ def test_registry_unknown() -> None:
 class _FailingStep(Step):
     name = "test.failing"
 
-    def _execute(self, inputs, out_dir, params, seed):  # noqa: ANN001
+    def _execute(self, inputs, out_dir, project_root, params, seed):  # noqa: ANN001
         raise RuntimeError("kaboom")
 
 

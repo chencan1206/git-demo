@@ -46,6 +46,7 @@ class BandImportanceStep(Step):
         self,
         inputs: list[ArtifactRef],
         out_dir: Path,
+        project_root: Path,
         params: dict[str, Any],
         seed: int,
     ) -> list[ArtifactRef]:
@@ -56,7 +57,7 @@ class BandImportanceStep(Step):
         if model_art is None or patch_art is None:
             raise ValueError("explain.wavelength expects a MODEL and a patchset input")
 
-        root = out_dir.parent
+        root = project_root
         bundle = load_bundle(model_art.resolve(root))
         ps = PatchSet.load(patch_art.resolve(root))
         bands = int(ps.patches.shape[1])
