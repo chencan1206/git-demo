@@ -156,9 +156,13 @@ def test_main_window_import_passes_dialog_values_to_step(
     try:
         window._project = prj
         window._on_import_dataset()
+        worker = window._import_worker
+        assert worker is not None, "import should run on a background worker"
+        assert worker.wait(15000)
+        qapp.processEvents()
         spec = json.loads((prj.root / "runs" / "scene.spec.json").read_text(encoding="utf-8"))
         assert spec["wavelength_nm"] == [700.0, 704.0, 708.0]
-        assert "Wavelengths: start 700 nm" in window.statusBar().currentMessage()
+        assert "起始 700 nm" in window.statusBar().currentMessage()
     finally:
         window.close()
         prj.close()

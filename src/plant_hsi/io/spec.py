@@ -440,7 +440,15 @@ def _open_envi_stream(
     import spectral.io.envi as envi  # noqa: WPS433
 
     p = path
-    hdr = p if p.suffix.lower() == ".hdr" else Path(str(p) + ".hdr")
+    if p.suffix.lower() == ".hdr":
+        hdr = p
+    else:
+        # Both ``scene.raw.hdr`` and the widespread ``scene.hdr`` convention
+        # are valid. Prefer the former for backwards compatibility, but fall
+        # back to the same-stem header copied by the import pairing logic.
+        appended = Path(f"{p}.hdr")
+        same_stem = p.with_suffix(".hdr")
+        hdr = appended if appended.is_file() else same_stem
     img = envi.open(str(hdr))
     h, w, b = (int(v) for v in img.shape[:3])
 

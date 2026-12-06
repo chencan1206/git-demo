@@ -166,6 +166,43 @@ def test_save_mask_creates_artifact_and_caches(qapp: QApplication, tmp_path: Pat
     assert len(masks) == 1
 
 
+def test_percentile_threshold_is_not_applied_twice(qapp: QApplication, tmp_path: Path) -> None:
+    prj, art, cube = _make_project(tmp_path)
+    view = HsiImageView(cube, wavelength_nm=WL)
+    panel = SegmentPanel()
+    panel.bind(prj, art, view, WL)
+    panel._on_preview()
+
+    panel.thr_method.setCurrentIndex(1)  # percentile
+    panel.percentile.setValue(70.0)
+    assert panel._sim is not None and panel._mask is not None
+    expected = float(np.percentile(panel._sim, 70.0))
+    assert panel._threshold_used == pytest.approx(expected)
+
+    params = panel._step_params()
+    assert params["threshold_value"] == pytest.approx(70.0)
+    mask_id = panel._save_mask(quiet=False)
+    assert mask_id is not None
+    stored = prj.get_artifact(mask_id)
+    assert stored is not None
+    saved = np.asarray(zarr.open_array(str(stored.resolve(prj.root)), mode="r")[:])
+    np.testing.assert_array_equal(saved, panel._mask)
+
+
+def test_save_mask_reruns_after_output_is_deleted(qapp: QApplication, tmp_path: Path) -> None:
+    prj, art, cube = _make_project(tmp_path)
+    view = HsiImageView(cube, wavelength_nm=WL)
+    panel = SegmentPanel()
+    panel.bind(prj, art, view, WL)
+
+    first = panel._save_mask(quiet=False)
+    assert first is not None
+    prj.delete_artifact(first)
+    second = panel._save_mask(quiet=False)
+    assert second is not None and second != first
+    assert prj.get_artifact(second) is not None
+
+
 def test_find_cached_outputs_recovers_artifacts(qapp: QApplication, tmp_path: Path) -> None:
     prj, art, cube = _make_project(tmp_path)
     view = HsiImageView(cube, wavelength_nm=WL)

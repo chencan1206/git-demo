@@ -395,7 +395,7 @@ class SegmentPanel(QWidget):
         if method == "fixed":
             thr = float(self.thr_value.value())
         elif method == "percentile":
-            thr = float(np.percentile(sim, self.percentile.value()))
+            thr = float(self.percentile.value())
         binary, used = binarize(sim, method=method, threshold=thr)
         mask = morphological_cleanup(
             binary,
@@ -460,9 +460,7 @@ class SegmentPanel(QWidget):
         if method == "fixed":
             params["threshold_value"] = float(self.thr_value.value())
         elif method == "percentile":
-            sim = self._sim
-            assert sim is not None
-            params["threshold_value"] = float(np.percentile(sim, self.percentile.value()))
+            params["threshold_value"] = float(self.percentile.value())
         return params
 
     def _save_mask(self, *, quiet: bool) -> str | None:

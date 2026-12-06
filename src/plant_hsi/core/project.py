@@ -175,6 +175,21 @@ class Project:
         self._next_run += 1
         return f"run_{self._next_run:04d}"
 
+    def resync_counters(self) -> None:
+        """Re-derive ID counters after another connection wrote to the DB.
+
+        Used after background workers that open their own ``Project`` handle;
+        without this, the main connection could hand out an ID already taken.
+        """
+        artifacts = self.db.list_artifacts()
+        runs = self.db.list_runs()
+        self._next_art = max(
+            (int(a["id"].split("_")[-1] or 0) for a in artifacts), default=0
+        )
+        self._next_run = max(
+            (int(r["id"].split("_")[-1] or 0) for r in runs), default=0
+        )
+
     # ------------------------------------------------------------ artifact IO
     def add_artifact(self, art: ArtifactRef, compute_hash: bool = True) -> ArtifactRef:
         if not art.id:
@@ -389,6 +404,10 @@ class Project:
             elif path.exists():
                 with contextlib.suppress(OSError):
                     path.unlink()
+        # Cache markers do not record which artifacts they produced. Once any
+        # output is deleted, every marker is potentially stale; clear them all
+        # so the next run executes again instead of returning no outputs.
+        shutil.rmtree(self.root / "runs" / ".cache", ignore_errors=True)
         return victims
 
     # --------------------------------------------------------- private helpers

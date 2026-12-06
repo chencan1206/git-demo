@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressDialog,
     QPushButton,
     QSplitter,
     QStatusBar,
@@ -39,7 +40,9 @@ from PySide6.QtWidgets import (
 from plant_hsi import __version__
 from plant_hsi.core.artifact import ArtifactKind, ArtifactRef
 from plant_hsi.core.project import Project, ProjectError
+from plant_hsi.io.import_pipeline import group_import_files, import_raw_file
 from plant_hsi.ui.hsi_view import HsiImageView
+from plant_hsi.ui.import_worker import ImportWorker
 from plant_hsi.ui.model_panel import ModelingPanel
 from plant_hsi.ui.preprocess_panel import PreprocessPanel
 from plant_hsi.ui.segment_panel import SegmentPanel
@@ -85,6 +88,12 @@ class MainWindow(QMainWindow):
         self._open_views: dict[str, HsiImageView] = {}  # artifact.id → view
         self._view_wl: dict[str, list[float] | None] = {}  # artifact.id → wavelengths
         self._bound_art_id: str | None = None  # cube currently driving the panels
+        # Background import state (see _on_import_dataset).
+        self._import_worker: ImportWorker | None = None
+        self._import_progress: QProgressDialog | None = None
+        self._import_wl: tuple[float, float] | None = None
+        self._import_errors: list[str] = []
+        self._import_cancelled = False
 
         self._apply_initial_geometry()
 
@@ -95,6 +104,18 @@ class MainWindow(QMainWindow):
         self._refresh_resource_tree()
 
     # ------------------------------------------------------------------ UI
+    def closeEvent(self, event) -> None:  # noqa: ANN001, N802 — Qt override
+        worker = self._import_worker
+        if worker is not None and worker.isRunning():
+            worker.request_cancel()
+            if not worker.wait(3000):
+                QMessageBox.information(
+                    self, "正在导入", "正在停止导入，请等当前文件结束后再关闭窗口。"
+                )
+                event.ignore()
+                return
+        super().closeEvent(event)
+
     def _apply_initial_geometry(self) -> None:
         """Pick a sensible starting size that fits on the current screen.
 
@@ -202,6 +223,13 @@ class MainWindow(QMainWindow):
         a_export_spectra.setToolTip("把资源树中选中的光谱表（SPECTRA）导出为 UTF-8 BOM CSV")
         a_export_spectra.triggered.connect(self._on_export_spectra_csv)
         m_data.addAction(a_export_spectra)
+        m_data.addSeparator()
+        a_import_model = QAction("导入模型产物…", self)
+        a_import_model.setToolTip(
+            "把外部训练的 .pkl / .pt 模型登记进项目，之后可在建模或深度学习面板直接复用"
+        )
+        a_import_model.triggered.connect(self._on_import_model)
+        m_data.addAction(a_import_model)
 
         m_seg = mb.addMenu("&Segment")
         a_save_mask = QAction("&Save Mask", self)
@@ -503,16 +531,22 @@ class MainWindow(QMainWindow):
             self,
             "Select hyperspectral files",
             str(Path.home()),
-            "HSI (*.mat *.hdr *.raw *.tif *.tiff);;All (*)",
+            "HSI (*.mat *.hdr *.raw *.bil *.bsq *.tif *.tiff);;All (*)",
         )
         if not files:
+            return
+
+        # ENVI is a header + data pair. Collapse a selection containing both
+        # into one import, and pull in the companion the user did not select.
+        groups = group_import_files([Path(f) for f in files])
+        if not groups:
             return
 
         wl_params: dict[str, Any] = {}
         dialog = WavelengthDialog(
             self,
-            band_count=_probe_band_count(Path(files[0])),
-            file_count=len(files),
+            band_count=_probe_band_count(groups[0][0]),
+            file_count=len(groups),
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -520,60 +554,91 @@ class MainWindow(QMainWindow):
         if wl is not None:
             wl_params = {"wavelength_start_nm": wl[0], "wavelength_step_nm": wl[1]}
 
-        imported = 0
-        for f in files:
-            try:
-                imported += self._import_one_file(Path(f), wl_params)
-            except Exception as exc:  # noqa: BLE001
-                QMessageBox.critical(self, "Import failed", f"{f}\n{exc}")
-        self._refresh_resource_tree()
-        msg = f"Imported {imported} new dataset(s)."
-        if wl is not None:
-            msg += f" Wavelengths: start {wl[0]:g} nm, step {wl[1]:g} nm."
-        self.statusBar().showMessage(msg)
+        progress = QProgressDialog("正在导入数据…", "取消", 0, len(groups), self)
+        progress.setWindowTitle("导入数据")
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setValue(0)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        progress.show()
 
-    def _import_one_file(self, src: Path, wl_params: dict[str, Any] | None = None) -> int:
-        """Copy the raw file into the project + run `io.import_dataset`.
+        worker = ImportWorker(self._project.root, groups, wl_params, self)
+        self._import_worker = worker
+        self._import_progress = progress
+        self._import_wl = wl
+        self._import_errors = []
+        self._import_cancelled = False
+
+        worker.progress.connect(self._on_import_progress)
+        worker.file_failed.connect(
+            lambda path, msg: self._import_errors.append(f"{path}: {msg}")
+        )
+        worker.completed.connect(self._on_import_finished)
+        progress.canceled.connect(self._on_import_cancel)
+        worker.start()
+
+    def _on_import_progress(self, done: int, total: int, name: str) -> None:
+        if self._import_progress is None:
+            return
+        self._import_progress.setMaximum(total)
+        self._import_progress.setValue(done)
+        self._import_progress.setLabelText(f"正在导入 {name}（{done}/{total}）")
+
+    def _on_import_cancel(self) -> None:
+        self._import_cancelled = True
+        if self._import_progress is not None:
+            self._import_progress.setLabelText("正在停止…")
+            self._import_progress.setCancelButton(None)
+        if self._import_worker is not None:
+            self._import_worker.request_cancel()
+
+    def _on_import_finished(self, imported: int) -> None:
+        worker = self._import_worker
+        if worker is not None:
+            worker.wait(5000)
+            worker.deleteLater()
+        self._import_worker = None
+        if self._import_progress is not None:
+            self._import_progress.close()
+            self._import_progress.deleteLater()
+            self._import_progress = None
+        if self._project is not None:
+            # The worker wrote through its own SQLite connection; re-derive the
+            # ID counters so subsequent artifacts cannot collide with its IDs.
+            self._project.resync_counters()
+        self._refresh_resource_tree()
+
+        if self._import_cancelled:
+            message = f"已取消；已导入 {imported} 个数据集。"
+        else:
+            message = f"已导入 {imported} 个数据集。"
+        if self._import_wl is not None:
+            message += (
+                f" 波长：起始 {self._import_wl[0]:g} nm，步长 {self._import_wl[1]:g} nm。"
+            )
+        if self._import_errors:
+            message += f" {len(self._import_errors)} 个文件失败。"
+            QMessageBox.warning(
+                self, "部分文件导入失败", "\n".join(self._import_errors[:12])
+            )
+        self.statusBar().showMessage(message)
+        self._import_wl = None
+        self._import_errors = []
+
+    def _import_one_file(
+        self,
+        src: Path,
+        wl_params: dict[str, Any] | None = None,
+        companions: list[Path] | None = None,
+    ) -> int:
+        """Import a single file synchronously (used by tests / scripts).
 
         Returns 1 if a new CUBE artifact was produced, 0 if the file was
         already imported (hash match).
         """
         assert self._project is not None
-        prj = self._project
-        # 1) Copy to datasets/
-        dst = prj.root / "datasets" / src.name
-        if not dst.exists():
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            import shutil
-
-            shutil.copy2(src, dst)
-
-        # 2) Register as RAW artifact (dedupe by hash)
-        from plant_hsi.core.artifact import compute_file_hash
-
-        raw_hash = compute_file_hash(dst)
-        existing = next(
-            (a for a in prj.list_artifacts() if a.kind == ArtifactKind.RAW and a.hash == raw_hash),
-            None,
-        )
-        if existing is None:
-            existing = ArtifactRef(
-                id="",
-                kind=ArtifactKind.RAW,
-                name=src.name,
-                uri=f"datasets/{src.name}",
-                hash=raw_hash,
-                size=dst.stat().st_size,
-            )
-            prj.add_artifact(existing)
-
-        # 3) Run import_dataset step
-        result = prj.run_step("io.import_dataset", [existing], params=wl_params or None)
-        if result.skipped:
-            return 0
-        if not result.ok:
-            raise RuntimeError(result.run.error)
-        return 1
+        return import_raw_file(self._project, src, companions or [], wl_params)
 
     def _open_selected_dataset(self) -> None:
         items = self.tree.selectedItems()
@@ -885,6 +950,121 @@ class MainWindow(QMainWindow):
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "合并失败", str(exc))
 
+    def _on_import_model(self) -> None:
+        """Register an externally trained ``.pkl`` / ``.pt`` model in the project.
+
+        Closes the remote-training loop: export a package, train on a GPU box,
+        then bring ``bundle.pt`` back here instead of retraining locally.
+        """
+        if self._project is None:
+            QMessageBox.information(
+                self, "导入模型", "请先用 File → Open Project… 打开一个项目。"
+            )
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, "导入模型产物", str(Path.home()), "模型文件 (*.pkl *.pt)"
+        )
+        if not path:
+            return
+        src = Path(path)
+        suffix = src.suffix.lower()
+        try:
+            if suffix == ".pkl":
+                from plant_hsi.modeling.persistence import load_bundle
+
+                bundle = load_bundle(src)
+                task = str(bundle.get("task", "classification"))
+                algorithm = str(bundle.get("algorithm", ""))
+                feature_names = list(bundle.get("feature_names") or [])
+                classes = [str(c) for c in (bundle.get("classes") or [])]
+                card = {
+                    "model_id": f"mdl_imported_{src.stem}",
+                    "name": src.stem,
+                    "task": task,
+                    "algorithm": algorithm,
+                    "seed": 0,
+                    "params": {},
+                    "split": {},
+                    "cv": [],
+                    "metrics": {},
+                    "feature_names": feature_names,
+                    "classes": classes,
+                    "preprocess_chain": bundle.get("preprocess_chain") or [],
+                    "n_train": "",
+                    "n_test": "",
+                    "env": {},
+                }
+                meta: dict[str, Any] = {
+                    "task": task,
+                    "algorithm": algorithm,
+                    "seed": 0,
+                    "classes": classes,
+                    "feature_names": feature_names,
+                    "card": card,
+                    "imported": True,
+                }
+                target_panel = self.model_panel
+            elif suffix == ".pt":
+                from plant_hsi.dl.bundle import load_bundle as load_dl_bundle
+
+                bundle = load_dl_bundle(src)
+                card = dict(bundle.get("card") or {})
+                classes = [str(c) for c in (bundle.get("classes") or [])]
+                card.setdefault("classes", classes)
+                card.setdefault("task", "classification")
+                card.setdefault("algorithm", "DC2Net")
+                meta = {
+                    "task": "classification",
+                    "algorithm": "DC2Net",
+                    "seed": 0,
+                    "classes": classes,
+                    "card": card,
+                    "imported": True,
+                    "patch_size": card.get("patch_size"),
+                    "band_indices": card.get("band_indices"),
+                    "wavelength_nm": card.get("wavelength_nm"),
+                    "band_mean": bundle.get("band_mean"),
+                    "band_std": bundle.get("band_std"),
+                    "n_parameters": bundle.get("n_parameters"),
+                }
+                target_panel = self.dl_panel
+            else:
+                raise ValueError(f"不支持的模型格式：{src.suffix}（只接受 .pkl / .pt）")
+
+            import shutil
+
+            prj = self._project
+            dest_dir = prj.root / "artifacts" / "imported"
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest = dest_dir / src.name
+            if dest.exists():
+                dest = dest_dir / f"{src.stem}_{prj.new_artifact_id()}{src.suffix}"
+            shutil.copy2(src, dest)
+            art = prj.add_artifact(
+                ArtifactRef(
+                    id="",
+                    kind=ArtifactKind.MODEL,
+                    name=dest.stem,
+                    uri=str(dest.relative_to(prj.root)).replace("\\", "/"),
+                    metadata=meta,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "导入失败", f"{type(exc).__name__}: {exc}")
+            return
+
+        self._refresh_resource_tree()
+        if target_panel is None:
+            self.statusBar().showMessage(
+                f"已导入模型 {art.name}；安装 PyTorch 后可在深度学习面板复用。"
+            )
+        elif target_panel is self.model_panel:
+            target_panel.set_model_artifact(art, project=prj)
+            self.statusBar().showMessage(f"已导入模型 {art.name}，可直接用于预测/报告。")
+        else:
+            target_panel.set_model_artifact(art)
+            self.statusBar().showMessage(f"已导入模型 {art.name}，可直接用于全图推理。")
+
     def _selected_artifacts_of_kind(self, kind: ArtifactKind) -> list[ArtifactRef]:
         assert self._project is not None
         seen: set[str] = set()
@@ -1108,6 +1288,12 @@ class MainWindow(QMainWindow):
                 lines.append(f"波长：{wl[0]:.2f} – {wl[-1]:.2f} nm（{len(wl)} 波段）")
         deps = self._project.dependents_of(art_id)
         lines.append(f"下游产物：{len(deps)} 个")
+        if art.kind == ArtifactKind.MODEL:
+            algorithm = str((art.metadata or {}).get("algorithm", ""))
+            panel = "深度学习 / DC²Net" if algorithm == "DC2Net" else "建模"
+            lines.append(
+                f"复用：在{panel}面板点「载入已有模型…」即可直接预测/推理，无需重新训练"
+            )
         box = QMessageBox(self)
         box.setWindowTitle(f"属性 — {art.name}")
         box.setText("\n".join(lines))

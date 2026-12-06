@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -83,12 +84,19 @@ class DeepLearningPanel(QWidget):
             "把图块集和训练配置打成 package.json，可拷到带 GPU 的机器上训练"
         )
         self.btn_export_pkg.clicked.connect(self._on_export_package)
+        self.btn_use_model = QPushButton("载入已有模型…")
+        self.btn_use_model.setToolTip(
+            "选择本项目里已训练好的 DC²Net 模型（例如远程 GPU 训练回传的 bundle.pt），"
+            "直接用于全图推理或波长重要性，无需重新训练"
+        )
+        self.btn_use_model.clicked.connect(self._on_use_existing_model)
         for button in (
             self.btn_patch,
             self.btn_train,
             self.btn_infer,
             self.btn_explain,
             self.btn_export_pkg,
+            self.btn_use_model,
         ):
             actions.addWidget(button)
         root.addLayout(actions)
@@ -171,12 +179,16 @@ class DeepLearningPanel(QWidget):
 
     # -------------------------------------------------------------- binding
     def bind(self, project: Project, cube_art: ArtifactRef) -> None:
+        # Re-binding the same cube (e.g. switching tabs away and back) must not
+        # throw away a patch set / model the user just trained or loaded.
+        same_cube = self._project is project and self._cube is not None and self._cube.id == cube_art.id
         self._project = project
         self._cube = cube_art
-        self._patch_art = None
-        self._model_art = None
-        self._map_art = None
-        self._importance_art = None
+        if not same_cube:
+            self._patch_art = None
+            self._model_art = None
+            self._map_art = None
+            self._importance_art = None
         self.header.setText(f"当前立方体：{cube_art.name}  ({cube_art.uri})")
         self._refresh_mask_combo()
         self._set_enabled(True)
@@ -485,6 +497,48 @@ class DeepLearningPanel(QWidget):
             QMessageBox.critical(self, "导出失败", str(exc))
             self.message.emit(f"导出训练包失败：{exc}")
 
+    # -------------------------------------------------------------- reuse
+    def _on_use_existing_model(self) -> None:
+        """Pick a trained DC²Net MODEL artifact and reuse it for inference."""
+        if self._project is None or self._cube is None:
+            QMessageBox.information(
+                self, "载入模型", "先在资源树中打开一个 CUBE，再载入已有模型。"
+            )
+            return
+        models = [
+            a
+            for a in self._project.list_artifacts()
+            if a.kind == ArtifactKind.MODEL
+            and str((a.metadata or {}).get("algorithm", "")) == "DC2Net"
+        ]
+        if not models:
+            QMessageBox.information(
+                self,
+                "载入模型",
+                "本项目还没有 DC²Net 模型。先训练，或用 Data → 导入模型产物… 导入远程训练结果。",
+            )
+            return
+        labels = [f"{a.name}  ({a.uri})" for a in models]
+        choice, ok = QInputDialog.getItem(self, "载入已有模型", "选择模型：", labels, 0, False)
+        if not ok:
+            return
+        self.set_model_artifact(models[labels.index(choice)])
+
+    def set_model_artifact(self, art: ArtifactRef) -> None:
+        """Use an existing DC²Net MODEL artifact for inference / explain."""
+        if art.kind != ArtifactKind.MODEL:
+            raise ValueError(f"expected MODEL artifact, got {art.kind}")
+        self._model_art = art
+        self._last_path = art.resolve(self._project.root) if self._project else None
+        meta = art.metadata or {}
+        self.result.append(
+            f"\n已载入模型：{art.name}\n"
+            f"类别：{', '.join(map(str, meta.get('classes') or [])) or '—'}\n"
+            f"文件：{art.uri}"
+        )
+        self._sync_actions()
+        self.message.emit(f"已载入模型：{art.name}")
+
     def _on_open_last(self) -> None:
         if self._last_path is None or not self._last_path.exists():
             from PySide6.QtWidgets import QMessageBox
@@ -511,6 +565,8 @@ class DeepLearningPanel(QWidget):
         )
         # Bumping the patch set to a GPU machine only needs the JSON exporter.
         self.btn_export_pkg.setEnabled(ready and self._patch_art is not None)
+        # Reusing an already-trained model also needs PyTorch to load weights.
+        self.btn_use_model.setEnabled(self._torch_ok and ready)
 
     def _set_enabled(self, enabled: bool) -> None:
         for widget in (
@@ -527,6 +583,7 @@ class DeepLearningPanel(QWidget):
             self.topk_spin,
             self.btn_open,
             self.btn_export_pkg,
+            self.btn_use_model,
         ):
             widget.setEnabled(enabled)
         self._sync_actions()

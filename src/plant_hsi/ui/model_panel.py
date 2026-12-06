@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -91,6 +92,12 @@ class ModelingPanel(QWidget):
         )
         self.btn_predict_csv.clicked.connect(self._on_predict_csv)
         predict_row.addWidget(self.btn_predict_csv)
+        self.btn_use_model = QPushButton("载入已有模型…")
+        self.btn_use_model.setToolTip(
+            "从本项目已训练的模型中选择一个，直接用于预测或生成报告，无需重新训练"
+        )
+        self.btn_use_model.clicked.connect(self._on_use_existing_model)
+        predict_row.addWidget(self.btn_use_model)
         root.addLayout(predict_row)
 
         self.result = QTextEdit()
@@ -581,6 +588,53 @@ class ModelingPanel(QWidget):
         finally:
             QApplication.restoreOverrideCursor()
 
+    # -------------------------------------------------------------- reuse
+    def _on_use_existing_model(self) -> None:
+        """Pick a MODEL artifact already in the project and use it directly."""
+        if self._project is None:
+            QMessageBox.information(self, "载入模型", "请先用 File → Open Project… 打开一个项目。")
+            return
+        if self._spectra is None:
+            QMessageBox.information(self, "载入模型", "先绑定光谱（双击一条 SPECTRA）再载入模型。")
+            return
+        models = [
+            a
+            for a in self._project.list_artifacts()
+            if a.kind == ArtifactKind.MODEL
+            and str((a.metadata or {}).get("algorithm", "")) != "DC2Net"
+        ]
+        if not models:
+            QMessageBox.information(self, "载入模型", "本项目还没有传统模型产物，先训练一个。")
+            return
+        labels = [f"{a.name}  ({a.uri})" for a in models]
+        choice, ok = QInputDialog.getItem(self, "载入已有模型", "选择模型：", labels, 0, False)
+        if not ok:
+            return
+        self.set_model_artifact(models[labels.index(choice)])
+
+    def set_model_artifact(self, art: ArtifactRef, project: Project | None = None) -> None:
+        """Use an existing MODEL artifact for prediction / report without retraining."""
+        if art.kind != ArtifactKind.MODEL:
+            raise ValueError(f"expected MODEL artifact, got {art.kind}")
+        if project is not None:
+            self._project = project
+        self._model_art = art
+        meta = art.metadata or {}
+        self.btn_report.setEnabled(True)
+        self.btn_predict_csv.setEnabled(True)
+        self.btn_export.setEnabled(bool(meta.get("predictions_uri")))
+        lines = [
+            f"已载入模型：{art.name}",
+            f"任务 / 算法：{meta.get('task', '—')} / {meta.get('algorithm', '—')}",
+            f"文件：{art.uri}",
+        ]
+        if meta.get("classes"):
+            lines.insert(2, f"类别：{', '.join(map(str, meta['classes']))}")
+        if meta.get("imported"):
+            lines.append("（外部导入：没有训练指标，报告只包含模型基本信息）")
+        self.result.setPlainText("\n".join(lines))
+        self.message.emit(f"已载入模型：{art.name}")
+
     # ------------------------------------------------------------- helpers
     def _set_enabled(self, enabled: bool) -> None:
         for widget in (
@@ -596,6 +650,7 @@ class ModelingPanel(QWidget):
             self.seed_spin,
             self.chk_preprocess,
             self.btn_train,
+            self.btn_use_model,
         ):
             widget.setEnabled(enabled)
         if not enabled:
