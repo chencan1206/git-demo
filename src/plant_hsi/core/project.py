@@ -394,11 +394,22 @@ class Project:
                 queue.extend(d.id for d in self.dependents_of(aid))
 
         survivors = {a.uri for a in self.list_artifacts() if a.id not in seen}
+        reserved = {self.root / name for name in LAYOUT}
         for art in victims:
             self.db.delete_artifact(art.id)
             if art.uri in survivors:
                 continue
             path = art.resolve(self.root)
+            if not self._is_deletable(path, reserved):
+                # A legacy artifact (registered before per-run output dirs) can
+                # point at the whole ``runs`` tree. Never recurse into a shared
+                # layout directory — drop the DB row but leave the files alone.
+                log.warning(
+                    "refusing to delete shared/reserved path for artifact %s: %s",
+                    art.id,
+                    path,
+                )
+                continue
             if path.is_dir():
                 shutil.rmtree(path, ignore_errors=True)
             elif path.exists():
@@ -409,6 +420,23 @@ class Project:
         # so the next run executes again instead of returning no outputs.
         shutil.rmtree(self.root / "runs" / ".cache", ignore_errors=True)
         return victims
+
+    def _is_deletable(self, path: Path, reserved: set[Path]) -> bool:
+        """Whether an artifact's on-disk path may be removed.
+
+        Refuses the project root and the shared layout directories
+        (``runs/``, ``artifacts/``, ``datasets/``, ``logs/``). This protects
+        projects created before per-run output isolation, whose legacy
+        artifacts may still be registered against a shared directory.
+        """
+        try:
+            resolved = path.resolve()
+            root = self.root.resolve()
+        except OSError:
+            return False
+        if resolved == root:
+            return False
+        return resolved not in {p.resolve() for p in reserved}
 
     # --------------------------------------------------------- private helpers
     def _write_json(self) -> None:

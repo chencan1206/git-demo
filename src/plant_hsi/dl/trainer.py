@@ -5,13 +5,17 @@ from __future__ import annotations
 import contextlib
 import copy
 import random
-import resource
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
 import numpy as np
+
+try:  # POSIX only; Windows has no ``resource`` module
+    import resource
+except ImportError:  # pragma: no cover - exercised on Windows
+    resource = None  # type: ignore[assignment]
 import torch
 from torch import nn
 
@@ -132,8 +136,10 @@ def _seed_everything(seed: int, deterministic: bool) -> None:
 def _peak_memory_mb(device: torch.device) -> float:
     if device.type == "cuda":
         return float(torch.cuda.max_memory_allocated(device) / MB)
-    rss_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return float(rss_kb / 1024.0)
+    if resource is not None:
+        rss_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        return float(rss_kb / 1024.0)
+    return 0.0  # Windows: RSS probing is not portably available
 
 
 def _evaluate(

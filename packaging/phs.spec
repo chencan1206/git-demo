@@ -29,6 +29,10 @@ hiddenimports += [
     "sklearn.utils._sorting",
     "sklearn.utils._vector_sentinel",
     "matplotlib.backends.backend_agg",
+    # The HSI viewer embeds a Qt canvas; without this the frozen build cannot
+    # open any image (the module was previously excluded by mistake).
+    "matplotlib.backends.backend_qtagg",
+    "matplotlib.backends.qt_compat",
 ]
 
 datas = collect_data_files("matplotlib")       # mpl-data: fonts + style sheets
@@ -39,7 +43,6 @@ excludes = [
     "PyQt5", "PyQt6", "PySide2",
     "IPython", "jupyter", "notebook", "pytest", "tkinter",
     "matplotlib.backends.backend_qt5agg",
-    "matplotlib.backends.backend_qtagg",
 ]
 
 icon = None

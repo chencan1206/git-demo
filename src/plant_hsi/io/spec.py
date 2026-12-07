@@ -7,6 +7,7 @@ to the Zarr workspace format (float32).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -159,7 +160,9 @@ def health_report(cube: np.ndarray, source_path: str = "") -> HealthReport:
 def parse_wavelength_from_text(text: str, n_bands: int) -> list[float]:
     """Parse ENVI-style ``wavelength = {400.0, 410.0, ...}`` or a plain list
     and return ``n_bands`` floats. Falls back to 400-950 linear."""
-    nums = re.findall(r"-?\d+\.?\d*", text)
+    # Accept integers, decimals and scientific notation (e.g. ``4.0e2``),
+    # optionally signed. ENVI headers written by some sensors use exponents.
+    nums = re.findall(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", text)
     vals = [float(v) for v in nums]
     if len(vals) >= n_bands:
         return vals[:n_bands]
@@ -380,7 +383,13 @@ def _publish_dir(tmp: Path, final: Path) -> None:
     os.replace(final, old)
     try:
         os.replace(tmp, final)
-    finally:
+    except OSError:
+        # Restore the previous store instead of destroying it when the new
+        # publish fails halfway through.
+        with contextlib.suppress(OSError):
+            os.replace(old, final)
+        raise
+    else:
         shutil.rmtree(old, ignore_errors=True)
 
 

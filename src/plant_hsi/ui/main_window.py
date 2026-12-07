@@ -822,11 +822,17 @@ class MainWindow(QMainWindow):
         if not items:
             QMessageBox.information(self, "删除数据", "先在左侧选中一个数据集。")
             return
-        art_id = self._artifact_id_for_item(items[0])
-        if art_id is None:
-            QMessageBox.information(self, "删除数据", "这一行不是可删除的产物。")
+        art_ids: list[str] = []
+        for item in items:
+            art_id = self._artifact_id_for_item(item)
+            if art_id is not None and art_id not in art_ids:
+                art_ids.append(art_id)
+        if not art_ids:
+            QMessageBox.information(self, "删除数据", "选中的行不是可删除的产物。")
             return
-        self._delete_artifact(art_id)
+        # Delete every selected artifact, not just the first row.
+        for art_id in art_ids:
+            self._delete_artifact(art_id)
 
     def _delete_artifact(self, art_id: str) -> None:
         """Confirm and delete one artifact, optionally with its dependents."""
@@ -968,6 +974,21 @@ class MainWindow(QMainWindow):
             return
         src = Path(path)
         suffix = src.suffix.lower()
+        # .pkl (joblib) and .pt (torch.load) can execute arbitrary code while
+        # deserialising. Make the trust boundary explicit before loading.
+        answer = QMessageBox.warning(
+            self,
+            "导入模型的安全提示",
+            "模型文件在加载时可能执行其中的代码。\n"
+            "请只导入你自己训练或完全可信来源的 .pkl / .pt 文件。\n\n是否继续？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer in (
+            QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.No,
+        ):
+            return
         try:
             if suffix == ".pkl":
                 from plant_hsi.modeling.persistence import load_bundle

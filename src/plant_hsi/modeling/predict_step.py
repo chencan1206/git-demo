@@ -63,17 +63,23 @@ class PredictStep(Step):
         df = load_table(table_art.resolve(root))
 
         expected = [str(c) for c in bundle.get("feature_names") or []]
-        if expected and all(c in df.columns for c in expected):
+        if expected:
+            # Strict name check: silently substituting other numeric columns
+            # (the old behaviour) feeds the model the wrong bands while still
+            # reporting success. Fail loudly with the exact mismatch instead.
+            missing = [c for c in expected if c not in df.columns]
+            if missing:
+                raise ValueError(
+                    f"预测表缺少模型所需的特征列: {missing[:8]}"
+                    + (f" 等 {len(missing)} 列" if len(missing) > 8 else "")
+                )
             feature_columns = expected
         else:
+            # Old bundle without feature_names: fall back to auto-detection.
             feature_columns = resolve_feature_columns(
                 df, params.get("label_column") or "", params.get("feature_columns")
             )
         x = as_feature_matrix(df, feature_columns)
-        if expected and len(feature_columns) != len(expected):
-            raise ValueError(
-                f"model expects {len(expected)} features, table provides {len(feature_columns)}"
-            )
 
         if bool(params.get("apply_preprocess_chain", True)):
             x = apply_bundle_preprocess(bundle, x)

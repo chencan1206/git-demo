@@ -15,6 +15,7 @@ few milliseconds.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -75,6 +76,7 @@ class SegmentPanel(QWidget):
         self._project: Project | None = None
         self._cube_art: ArtifactRef | None = None
         self._view: HsiImageView | None = None
+        self._bound_view: HsiImageView | None = None
         self._wl: list[float] | None = None
 
         self._ref: np.ndarray | None = None
@@ -280,6 +282,13 @@ class SegmentPanel(QWidget):
         self._roiset = None
         self._mask_art_id = None
 
+        # A single panel is re-used across image tabs, so disconnect the
+        # previous view before reconnecting — otherwise every tab switch adds
+        # another slot and one cursor move fires the handler N times.
+        if self._bound_view is not None:
+            with contextlib.suppress(RuntimeError, TypeError):
+                self._bound_view.cursor_moved.disconnect(self._on_cursor_moved)
+        self._bound_view = view
         view.cursor_moved.connect(self._on_cursor_moved)
         self._on_cursor_moved(*view.cursor_position())
         self.header.setText(f"<b>{cube_art.name}</b><br/>{view.nrows}×{view.ncols}×{view.nbands}")
@@ -289,6 +298,10 @@ class SegmentPanel(QWidget):
         self.message.emit(f"分割面板已绑定：{cube_art.name}")
 
     def unbind(self) -> None:
+        if self._bound_view is not None:
+            with contextlib.suppress(RuntimeError, TypeError):
+                self._bound_view.cursor_moved.disconnect(self._on_cursor_moved)
+        self._bound_view = None
         self._project = None
         self._cube_art = None
         self._view = None

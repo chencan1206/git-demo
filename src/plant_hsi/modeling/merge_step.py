@@ -44,6 +44,9 @@ class MergeSpectraStep(Step):
     name = "spectra.merge"
     input_kinds = [ArtifactKind.SPECTRA]
     output_kinds = [ArtifactKind.SPECTRA]
+    # Concatenation preserves input order, so a reversed input list is a
+    # different result and must not hit the same cache entry.
+    order_sensitive = True
 
     def _execute(
         self,

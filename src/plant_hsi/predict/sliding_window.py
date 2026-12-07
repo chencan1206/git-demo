@@ -10,8 +10,6 @@ from typing import Any
 
 import numpy as np
 
-from plant_hsi.dl.bundle import predict_bundle
-
 __all__ = ["predict_full_image", "seam_ratio", "window_positions"]
 
 
@@ -43,10 +41,16 @@ def predict_full_image(
     cube = np.asarray(cube, dtype=np.float32)
     if cube.ndim != 3:
         raise ValueError(f"expected (H, W, B) cube, got {cube.shape}")
+    # Imported lazily so this module (and ``plant_hsi.predict``) stays
+    # importable without the optional PyTorch dependency.
+    from plant_hsi.dl.bundle import predict_bundle
     if band_indices is not None:
         cube = cube[:, :, np.asarray(band_indices, dtype=int)]
     h, w, _ = cube.shape
-    pad = patch_size // 2
+    # Pad by a full patch on each side so *any* window (including the single
+    # degenerate window used when the image is smaller than the patch) can be
+    # extracted at full size without running off the padded array.
+    pad = patch_size
     padded = np.pad(cube, ((pad, pad), (pad, pad), (0, 0)), mode="reflect")
 
     rows = window_positions(h, patch_size, stride)
@@ -67,24 +71,26 @@ def predict_full_image(
         chunk = positions[start : start + batch_size]
         patches = np.stack(
             [
-                np.transpose(padded[r : r + patch_size, c : c + patch_size, :], (2, 0, 1))
+                np.transpose(
+                    padded[r + pad : r + pad + patch_size, c + pad : c + pad + patch_size, :],
+                    (2, 0, 1),
+                )
                 for r, c in chunk
             ]
         ).astype(np.float32)
         _, probs = predict_bundle(bundle, patches)
         for (r, c), prob in zip(chunk, probs, strict=False):
+            # Clip the window to the real image extent. When the image is
+            # smaller than the patch this shrinks the contribution to the
+            # actual pixel count (the old code tried to accumulate a full
+            # patch into a smaller slice and raised a broadcast error).
+            ph = min(patch_size, h - r)
+            pw = min(patch_size, w - c)
+            weights = window[:ph, :pw]
             if mask is not None:
-                sub_mask = mask[r : r + patch_size, c : c + patch_size].astype(np.float32)
-                weights = window * sub_mask
-                prob_sum[r : r + patch_size, c : c + patch_size, :] += (
-                    prob[None, None, :] * weights[:, :, None]
-                )
-                weight[r : r + patch_size, c : c + patch_size] += weights
-            else:
-                prob_sum[r : r + patch_size, c : c + patch_size, :] += (
-                    prob[None, None, :] * window[:, :, None]
-                )
-                weight[r : r + patch_size, c : c + patch_size] += window
+                weights = weights * mask[r : r + ph, c : c + pw].astype(np.float32)
+            prob_sum[r : r + ph, c : c + pw, :] += prob[None, None, :] * weights[:, :, None]
+            weight[r : r + ph, c : c + pw] += weights
 
     safe = np.where(weight > 0, weight, 1.0)[:, :, None]
     prob_map = (prob_sum / safe).astype(np.float32)

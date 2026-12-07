@@ -51,8 +51,16 @@ class TrainDC2NetStep(Step):
         label_index = {name: i for i, name in enumerate(classes)}
         labels = np.asarray([label_index[str(v)] for v in ps.index["label"]], dtype=np.int64)
         splits = ps.split_indices()
+        # Record which split actually drives the reported metrics so the UI/card
+        # never presents a train/val score as a held-out "test" result.
+        evaluation_split = "test"
         if splits["test"].size == 0:
-            splits["test"] = splits["val"] if splits["val"].size else splits["train"]
+            if splits["val"].size:
+                splits["test"] = splits["val"]
+                evaluation_split = "val"
+            else:
+                splits["test"] = splits["train"]
+                evaluation_split = "train"
 
         mean, std = band_stats(ps.patches, splits["train"])
         config = DLConfig(
@@ -95,7 +103,7 @@ class TrainDC2NetStep(Step):
 
         fp = fingerprint(self.name, inputs, params, seed)
         base = f"{patch_art.name}_dc2net_{fp}"
-        card = self._card(result, ps, patch_art, splits, seed, mean, std)
+        card = self._card(result, ps, patch_art, splits, seed, mean, std, evaluation_split)
         model_path = out_dir / f"{base}_model.pt"
         card_path = out_dir / f"{base}_model_card.json"
         metrics_path = out_dir / f"{base}_metrics.json"
@@ -120,6 +128,7 @@ class TrainDC2NetStep(Step):
                 "algorithm": "DC2Net",
                 "seed": seed,
                 "split": {k: int(v.size) for k, v in splits.items()},
+                "evaluation_split": evaluation_split,
                 "metrics": result.test_metrics,
                 "train_accuracy": result.train_accuracy,
                 "best_epoch": result.best_epoch,
@@ -150,6 +159,7 @@ class TrainDC2NetStep(Step):
                         "algorithm": "DC2Net",
                         "seed": seed,
                         "classes": classes,
+                        "evaluation_split": evaluation_split,
                         "metrics": result.test_metrics,
                         "train_accuracy": result.train_accuracy,
                         "patch_size": int(ps.patches.shape[2]),
@@ -207,6 +217,7 @@ class TrainDC2NetStep(Step):
         seed: int,
         mean: np.ndarray,
         std: np.ndarray,
+        evaluation_split: str = "test",
     ) -> dict[str, Any]:
         return {
             "name": f"DC2Net · {patch_art.name}",
@@ -219,6 +230,7 @@ class TrainDC2NetStep(Step):
                 "n_train": int(splits["train"].size),
                 "n_val": int(splits["val"].size),
                 "n_test": int(splits["test"].size),
+                "evaluation_split": evaluation_split,
                 "leaf_splits": ps.meta.get("leaf_splits", {}),
             },
             "metrics": jsonable(result.test_metrics),

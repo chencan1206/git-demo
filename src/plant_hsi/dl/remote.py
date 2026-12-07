@@ -35,12 +35,35 @@ def export_package(
     seed: int,
     card: dict[str, Any] | None = None,
 ) -> Path:
-    """Write ``package.json`` describing everything needed to train remotely."""
+    """Write a **self-contained** package (data + config) for remote training.
+
+    The patch set files are copied into ``<out_dir>/patchset/`` and the package
+    records a *relative* path, so the directory can be copied to another
+    machine and trained there without the original project.
+    """
+    import shutil
+
+    out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    src_dir = Path(patchset_dir)
+    bundled = out_dir / "patchset"
+    if bundled.exists():
+        shutil.rmtree(bundled)
+    bundled.mkdir(parents=True)
+    copied: list[str] = []
+    for name in ("patches.npy", "index.csv", "meta.json"):
+        item = src_dir / name
+        if item.exists():
+            shutil.copy2(item, bundled / name)
+            copied.append(name)
+    if "patches.npy" not in copied:
+        raise FileNotFoundError(f"patch set has no patches.npy: {src_dir}")
+
     package = {
         "format": "phs-dc2net-package/1",
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "patchset": str(Path(patchset_dir).resolve()),
+        "patchset": "patchset",
+        "patchset_source": str(src_dir.resolve()),
         "config": config,
         "seed": int(seed),
         "card": card or {},
@@ -67,7 +90,13 @@ def run_package(
     package = json.loads(Path(package_path).read_text(encoding="utf-8"))
     if package.get("format") != "phs-dc2net-package/1":
         raise ValueError(f"unsupported package: {package_path}")
-    patchset_dir = Path(patchset_override or package["patchset"])
+    if patchset_override is not None:
+        patchset_dir = Path(patchset_override)
+    else:
+        recorded = Path(package["patchset"])
+        # New packages store a path relative to package.json; old ones stored
+        # an absolute path (still honoured).
+        patchset_dir = recorded if recorded.is_absolute() else Path(package_path).parent / recorded
     out = Path(out_dir or (Path(package_path).parent / "run"))
     out.mkdir(parents=True, exist_ok=True)
 
@@ -76,8 +105,14 @@ def run_package(
     label_index = {name: i for i, name in enumerate(classes)}
     labels = np.asarray([label_index[str(v)] for v in ps.index["label"]], dtype=np.int64)
     splits = ps.split_indices()
+    evaluation_split = "test"
     if splits["test"].size == 0:
-        splits["test"] = splits["val"] if splits["val"].size else splits["train"]
+        if splits["val"].size:
+            splits["test"] = splits["val"]
+            evaluation_split = "val"
+        else:
+            splits["test"] = splits["train"]
+            evaluation_split = "train"
     mean, std = band_stats(ps.patches, splits["train"])
 
     config = DLConfig(**{**package["config"], **({"device": device} if device else {})})
@@ -96,6 +131,7 @@ def run_package(
     card.update(
         {
             "metrics": result.test_metrics,
+            "evaluation_split": evaluation_split,
             "train_accuracy": result.train_accuracy,
             "n_parameters": result.n_parameters,
             "peak_memory_mb": result.peak_memory_mb,

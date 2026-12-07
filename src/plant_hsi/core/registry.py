@@ -13,6 +13,7 @@ algorithms land in later stages under ``preprocess/``, ``segment/``,
 from __future__ import annotations
 
 import abc
+import contextlib
 import copy
 import hashlib
 import json
@@ -59,6 +60,9 @@ class Step(abc.ABC):
     name: str = ""
     input_kinds: list[ArtifactKind] = []
     output_kinds: list[ArtifactKind] = []
+    #: Steps whose result depends on the *order* of ``inputs`` must set this so
+    #: the cache key keeps the original ordering instead of sorting it away.
+    order_sensitive: bool = False
 
     # -- public entry point ------------------------------------------------
     def run(
@@ -114,6 +118,11 @@ class Step(abc.ABC):
             return StepResult(run=run, outputs=outputs)
         except Exception as exc:  # noqa: BLE001 — we want to record any failure
             run.mark_failed(f"{type(exc).__name__}: {exc}")
+            # Don't leave an empty per-run directory behind when nothing was
+            # produced (a partial output is kept for debugging).
+            with contextlib.suppress(OSError):
+                if run_dir.is_dir() and not any(run_dir.iterdir()):
+                    run_dir.rmdir()
             return StepResult(run=run)
 
     # -- subclasses implement ---------------------------------------------
@@ -145,9 +154,10 @@ class Step(abc.ABC):
         seed: int,
         include_seed: bool = True,
     ) -> str:
+        ids = [i.hash or i.id for i in inputs]
         payload: dict[str, Any] = {
             "step": self.name,
-            "inputs": sorted(i.hash or i.id for i in inputs),
+            "inputs": ids if self.order_sensitive else sorted(ids),
             "params": self._canonical(params),
         }
         if include_seed:

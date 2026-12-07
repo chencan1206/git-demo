@@ -45,7 +45,14 @@ class ImportWorker(QThread):
     def run(self) -> None:  # noqa: D401 — QThread entry point
         imported = 0
         total = len(self._groups)
-        prj = Project.open(self._root)
+        try:
+            prj = Project.open(self._root)
+        except Exception as exc:  # noqa: BLE001 — surface and still finish cleanly
+            # Opening the project must never leave the progress dialog waiting
+            # forever for a ``completed`` signal that never comes.
+            self.file_failed.emit(str(self._root), f"{type(exc).__name__}: {exc}")
+            self.completed.emit(0)
+            return
         try:
             for index, (src, companions) in enumerate(self._groups, start=1):
                 if self._cancelled or self.isInterruptionRequested():
