@@ -88,7 +88,7 @@ def test_empty_chain_keeps_original_curve(qapp: QApplication) -> None:
 
 def test_main_window_binds_panel_from_segment_signal(qapp: QApplication) -> None:
     win = MainWindow()
-    assert win.preprocess_dock.widget() is win.preprocess_panel
+    assert win.preprocess_dock.widget().widget() is win.preprocess_panel
     assert win.preprocess_panel.btn_apply.isEnabled() is False
 
     spectra = _spectra()

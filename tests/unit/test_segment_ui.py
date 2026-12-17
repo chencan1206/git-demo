@@ -280,7 +280,7 @@ def test_main_window_binds_panel_to_open_tab(qapp: QApplication, tmp_path: Path)
     win = MainWindow()
     win._project = prj
     win._refresh_resource_tree()
-    assert win.seg_dock.widget() is win.seg_panel
+    assert win.seg_dock.widget().widget() is win.seg_panel
 
     def walk(item):
         found = [item] if item.data(0, Qt.ItemDataRole.UserRole) else []

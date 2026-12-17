@@ -438,6 +438,8 @@ class SegmentPanel(QWidget):
         self.stats.setText(
             f"阈值 = {self._threshold_used:.4f}   前景 = {fg:,} px ({pct:.1f}%)   ROI = {n_roi}"
         )
+        # 面板空间紧张时统计行可能被裁出可视区，镜像一份到主窗口状态栏。
+        self.message.emit(self.stats.text())
 
     def _on_alpha_changed(self, value: int) -> None:
         if self._view is not None:

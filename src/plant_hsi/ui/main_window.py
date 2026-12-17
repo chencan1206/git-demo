@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressDialog,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QStatusBar,
     QTabWidget,
@@ -69,6 +70,14 @@ def _probe_band_count(path: Path) -> int | None:
         return int(open_stream(path).shape[2])
     except Exception:  # noqa: BLE001 — a preview hint must never block import
         return None
+
+
+def _scrollable(widget: QWidget) -> QScrollArea:
+    """给右侧面板加竖向滚动：窗口不够高时不再裁掉底部控件。"""
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    area.setWidget(widget)
+    return area
 
 
 class MainWindow(QMainWindow):
@@ -401,7 +410,7 @@ class MainWindow(QMainWindow):
         self.seg_panel.message.connect(self._show_status)
         dock = QDockWidget("分割 / Segmentation", self)
         dock.setObjectName("segmentation_dock")
-        dock.setWidget(self.seg_panel)
+        dock.setWidget(_scrollable(self.seg_panel))
         dock.setMinimumWidth(280)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
         self._register_dock(dock, "segment")
@@ -413,7 +422,7 @@ class MainWindow(QMainWindow):
         self.seg_panel.spectra_changed.connect(self._on_spectra_ready)
         dock2 = QDockWidget("光谱预处理 / Preprocessing", self)
         dock2.setObjectName("preprocess_dock")
-        dock2.setWidget(self.preprocess_panel)
+        dock2.setWidget(_scrollable(self.preprocess_panel))
         dock2.setMinimumWidth(280)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock2)
         self._register_dock(dock2, "preprocess")
@@ -425,7 +434,7 @@ class MainWindow(QMainWindow):
         self.model_panel.set_preprocess_chain_provider(lambda: self.preprocess_panel.chain)
         dock3 = QDockWidget("建模与报告 / Modeling", self)
         dock3.setObjectName("modeling_dock")
-        dock3.setWidget(self.model_panel)
+        dock3.setWidget(_scrollable(self.model_panel))
         dock3.setMinimumWidth(280)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock3)
         self._register_dock(dock3, "model")
@@ -442,7 +451,7 @@ class MainWindow(QMainWindow):
             self.dl_panel.artifacts_created.connect(self._refresh_resource_tree)
             dock4 = QDockWidget("深度学习 / DC²Net", self)
             dock4.setObjectName("dl_dock")
-            dock4.setWidget(self.dl_panel)
+            dock4.setWidget(_scrollable(self.dl_panel))
             dock4.setMinimumWidth(280)
             self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock4)
             self._register_dock(dock4, "dl")

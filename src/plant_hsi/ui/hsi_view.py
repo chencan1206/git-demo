@@ -135,6 +135,7 @@ class HsiImageView(QWidget):
         # Patch the handler — Qt forbids method override on a widget instance,
         # but monkey-patching works fine for our single-callback case.
         self.image_label.mouseMoveEvent = self._on_mouse_move  # type: ignore[method-assign]
+        self.image_label.mousePressEvent = self._on_mouse_press  # type: ignore[method-assign]
         split.addWidget(self.image_label)
 
         # Spectrum plot — matplotlib embedded so no pyqtgraph dep needed here
@@ -306,16 +307,27 @@ class HsiImageView(QWidget):
 
     # ------------------------------------------------------- cursor/spectrum
     def _on_mouse_move(self, ev) -> None:
+        self._set_cursor_from_event(ev)
+
+    def _on_mouse_press(self, ev) -> None:
+        # 单击定位参考点：与悬停共用同一套换算，方便"点一下再去面板"。
+        self._set_cursor_from_event(ev)
+
+    def _set_cursor_from_event(self, ev) -> None:
         pm = self.image_label.pixmap()
         if pm is None:
             return
         rect = self.image_label.contentsRect()
         pm_w = pm.width()
         pm_h = pm.height()
-        scale_x = self.ncols / pm_w if pm_w else 1.0
-        scale_y = self.nrows / pm_h if pm_h else 1.0
         px = float(ev.position().x()) - (rect.width() - pm_w) / 2
         py = float(ev.position().y()) - (rect.height() - pm_h) / 2
+        if not (0 <= px < pm_w and 0 <= py < pm_h):
+            # 图像四周的边距：保留最后有效坐标，否则鼠标一挪向面板，
+            # 参考位置就被边距钳成 (0, 0)。
+            return
+        scale_x = self.ncols / pm_w if pm_w else 1.0
+        scale_y = self.nrows / pm_h if pm_h else 1.0
         cx = int(max(0, min(self.ncols - 1, px * scale_x)))
         cy = int(max(0, min(self.nrows - 1, py * scale_y)))
         self._cursor_x = cx
@@ -351,5 +363,18 @@ class HsiImageView(QWidget):
             [self.wl[int(self.band_slider.value())]],
             [y[int(self.band_slider.value())]],
         )
-        self._ax.set_ylim(max(0.0, float(y.min() - 0.05)), min(1.0, float(y.max() + 0.05)))
+        ymin, ymax = float(y.min()), float(y.max())
+        if ymax <= 1.5:
+            # 反射率数据：维持熟悉的 0–1 视角
+            lo, hi = max(0.0, ymin - 0.05), min(1.0, ymax + 0.05)
+            self._ax.set_ylabel("Reflectance")
+        else:
+            # 原始 DN（几千到几万）：纵轴必须按实际值域缩放，
+            # 固定 0–1 会把整条曲线裁到图框之外，看上去像"空白"。
+            pad = 0.05 * (ymax - ymin) if ymax > ymin else max(1.0, 0.05 * ymax)
+            lo, hi = max(0.0, ymin - pad), ymax + pad
+            self._ax.set_ylabel("DN")
+        if hi <= lo:
+            hi = lo + 1.0
+        self._ax.set_ylim(lo, hi)
         self._spectrum_widget.draw_idle()
