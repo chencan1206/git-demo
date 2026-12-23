@@ -94,9 +94,54 @@ jobs:
             dist/PHS-Studio-*
           if-no-files-found: error
 
+  # 单独的 DL 版：把 PyTorch(CPU) 打进安装包，装完即可训练 DC²Net。
+  # 与标准版并存（独立 AppId / 安装目录），体积约 1 GB。
+  build-windows-dl:
+    name: windows-dl
+    runs-on: windows-latest
+    timeout-minutes: 120
+    continue-on-error: true
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install -U pip
+          python -m pip install . pyinstaller pillow PySide6
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Generate icons
+        run: python packaging/make_icon.py
+
+      - name: Build DL one-dir bundle
+        env:
+          PHS_DL: "1"
+        run: python -m PyInstaller --noconfirm --clean --distpath dist --workpath build/pyinstaller-dl packaging/phs.spec
+
+      - name: Smoke test frozen app (GUI + e2e)
+        run: python scripts/smoke_test.py --e2e
+
+      - name: Build DL installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          $ver = (Select-String -Path pyproject.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          & $iscc "/DAppVersion=$ver" "packaging\windows-installer-dl.iss"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phs-studio-windows-dl
+          path: dist/PHS-Studio-*-windows-dl-installer.exe
+          if-no-files-found: error
+
   release:
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/')
+    needs: [build, build-windows-dl]
+    if: always() && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

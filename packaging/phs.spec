@@ -4,16 +4,26 @@
 Build:   python scripts/package_release.py
 Linux/Win: dist/PHS-Studio[.exe]          (one-file, double-clickable)
 macOS:     dist/PHS Studio.app            (drag-to-Applications bundle)
+
+DL edition: PHS_DL=1 python -m PyInstaller ... packaging/phs.spec
+Windows:   dist/PHS-Studio/PHS-Studio.exe (one-dir, PyTorch bundled)
 """
+import os
 import sys
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import (
+    collect_data_files,
+    collect_dynamic_libs,
+    collect_submodules,
+)
 
 ROOT = Path(SPECPATH).resolve().parent          # noqa: F821 — injected by PyInstaller
 ICON_DIR = ROOT / "packaging"
 IS_WIN = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
+# 标准版刻意不带 PyTorch（+2 GB）；DL 版把它一起打进去，装完即可训练。
+DL = os.environ.get("PHS_DL") == "1"
 
 # numcodecs resolves codecs through a lazy registry; zarr v2 needs them all.
 hiddenimports = collect_submodules("numcodecs")
@@ -45,6 +55,17 @@ excludes = [
     "matplotlib.backends.backend_qt5agg",
 ]
 
+if DL:
+    # DL 版：torch 全量收进来，只剔除测试与编译期依赖。
+    excludes = [e for e in excludes if not e.startswith("torch")]
+    excludes += ["torch.test", "torch.utils.tensorboard", "torchgen"]
+    hiddenimports += collect_submodules("torch")
+    hiddenimports += ["torch.utils.data", "torch.nn", "torch.optim"]
+    datas += collect_data_files("torch")
+    binaries = collect_dynamic_libs("torch")
+else:
+    binaries = []
+
 icon = None
 if IS_WIN:
     icon = str(ICON_DIR / "icon.ico")
@@ -55,7 +76,7 @@ elif IS_MAC:
 a = Analysis(
     [str(ROOT / "packaging" / "entry.py")],
     pathex=[str(ROOT / "src")],
-    binaries=[],
+    binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
@@ -102,18 +123,20 @@ if IS_MAC:
         info_plist={
             "CFBundleName": "PHS Studio",
             "CFBundleDisplayName": "PHS Studio",
-            "CFBundleShortVersionString": "1.0.16",
-            "CFBundleVersion": "1.0.16",
+            "CFBundleShortVersionString": "1.0.19",
+            "CFBundleVersion": "1.0.19",
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "11.0",
         },
     )
 else:
+    # DL 版用 one-dir：torch 有上万个文件，one-file 每次启动都要解压约 2 GB。
+    onedir = DL
     exe = EXE(
         pyz,
         a.scripts,
-        a.binaries,
-        a.datas,
+        [] if onedir else a.binaries,
+        [] if onedir else a.datas,
         [],
         name="PHS-Studio",
         debug=False,
@@ -127,4 +150,15 @@ else:
         codesign_identity=None,
         entitlements_file=None,
         icon=icon,
+        exclude_binaries=onedir,
     )
+    if onedir:
+        coll = COLLECT(
+            exe,
+            a.binaries,
+            a.datas,
+            strip=False,
+            upx=False,
+            name="PHS-Studio",
+        )
+

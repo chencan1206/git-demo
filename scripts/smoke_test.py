@@ -25,7 +25,10 @@ def locate() -> pathlib.Path:
     if sys.platform == "darwin":
         candidates = [ROOT / "dist" / "PHS Studio.app" / "Contents" / "MacOS" / "PHS-Studio"]
     elif sys.platform.startswith("win"):
-        candidates = [ROOT / "dist" / "PHS-Studio.exe"]
+        candidates = [
+            ROOT / "dist" / "PHS-Studio.exe",
+            ROOT / "dist" / "PHS-Studio" / "PHS-Studio.exe",  # DL 版 one-dir
+        ]
     else:
         candidates = [ROOT / "dist" / "PHS-Studio"]
     for path in candidates:

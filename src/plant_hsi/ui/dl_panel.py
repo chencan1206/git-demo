@@ -58,8 +58,9 @@ class DeepLearningPanel(QWidget):
             banner = QLabel(
                 "<b>PyTorch 未安装：训练 / 推理 / 波长重要性不可用。</b><br>"
                 "「构建图块集」不受影响，可以先生成数据集。<br>"
-                "启用方法：<code>pip install torch</code>"
-                "（源码安装用 <code>pip install -e .[dl]</code>），装完重启本软件。"
+                "启用方法：安装 <b>PHS Studio DL</b> 版安装包（已内置 PyTorch）；"
+                "源码运行用 <code>pip install -e .[dl]</code>，装完重启本软件。<br>"
+                "注意：当前是标准版，往系统里 <code>pip install torch</code> 对本程序无效。"
             )
             banner.setWordWrap(True)
             banner.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
