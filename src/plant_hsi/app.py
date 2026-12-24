@@ -112,8 +112,8 @@ def main() -> int:
             import torch
 
             torch_state = f"torch {torch.__version__}"
-        except Exception:  # noqa: BLE001 — optional dependency
-            torch_state = "torch not installed"
+        except Exception as exc:  # noqa: BLE001 — optional dependency
+            torch_state = f"torch unavailable: {type(exc).__name__}: {exc}"
         print(f"PHS Studio v{__version__} self-test OK (offscreen); {torch_state}")
         window.close()
         app.quit()

@@ -60,7 +60,8 @@ class DeepLearningPanel(QWidget):
                 "「构建图块集」不受影响，可以先生成数据集。<br>"
                 "启用方法：安装 <b>PHS Studio DL</b> 版安装包（已内置 PyTorch）；"
                 "源码运行用 <code>pip install -e .[dl]</code>，装完重启本软件。<br>"
-                "注意：当前是标准版，往系统里 <code>pip install torch</code> 对本程序无效。"
+                "注意：当前是标准版，往系统里 <code>pip install torch</code> 对本程序无效。<br>"
+                f"<span style='color:#ffb366'>检测信息：{self._torch_info}</span>"
             )
             banner.setWordWrap(True)
             banner.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
