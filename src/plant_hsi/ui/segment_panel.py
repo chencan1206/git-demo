@@ -371,6 +371,9 @@ class SegmentPanel(QWidget):
     def _on_preview(self) -> None:
         self._compute_similarity(force=True)
         self._apply_threshold()
+        # 只在"预览完成"时播报一次；拖动阈值滑块不刷状态栏。
+        if self._mask is not None:
+            self.message.emit(self.stats.text())
 
     def _compute_similarity(self, *, force: bool = False) -> bool:
         cube = self._cube()
@@ -438,8 +441,6 @@ class SegmentPanel(QWidget):
         self.stats.setText(
             f"阈值 = {self._threshold_used:.4f}   前景 = {fg:,} px ({pct:.1f}%)   ROI = {n_roi}"
         )
-        # 面板空间紧张时统计行可能被裁出可视区，镜像一份到主窗口状态栏。
-        self.message.emit(self.stats.text())
 
     def _on_alpha_changed(self, value: int) -> None:
         if self._view is not None:
@@ -604,6 +605,8 @@ class SegmentPanel(QWidget):
                 self.table.setItem(i, j, item)
         self.table.blockSignals(False)
         self._refresh_stats()
+        if self._mask is not None:
+            self.message.emit(self.stats.text())
 
     def _on_row_selected(self) -> None:
         if self._roiset is None or self._view is None:

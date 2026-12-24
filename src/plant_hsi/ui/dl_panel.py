@@ -254,6 +254,58 @@ class DeepLearningPanel(QWidget):
             self.mask_combo.addItem(f"{art.name}（其他数据集）", art.id)
         if self.mask_combo.count() == 0:
             self.mask_combo.addItem("（暂无标签图，请先运行分割）", "")
+            return
+        self._disable_shape_mismatch()
+
+    def _cube_hw(self) -> tuple[int, int] | None:
+        shape = (self._cube.metadata or {}).get("shape") if self._cube else None
+        if not shape or len(shape) < 2:
+            return None
+        return int(shape[0]), int(shape[1])
+
+    def _mask_hw(self, art_id: str) -> tuple[int, int] | None:
+        """掩膜的 (H, W)：优先读 metadata，缺失时只读 zarr 的形状（不载入数据）。"""
+        if self._project is None or not art_id:
+            return None
+        art = self._project.get_artifact(art_id)
+        if art is None:
+            return None
+        shape = (art.metadata or {}).get("shape")
+        if not shape:
+            try:
+                import zarr
+
+                shape = zarr.open_array(str(art.resolve(self._project.root)), mode="r").shape
+            except Exception:  # noqa: BLE001 — 读不到就不判定，交给训练前校验
+                return None
+        if not shape or len(shape) < 2:
+            return None
+        return int(shape[0]), int(shape[1])
+
+    def _disable_shape_mismatch(self) -> None:
+        """把尺寸对不上的标签图置灰，避免选错后才在训练时报错。"""
+        cube_hw = self._cube_hw()
+        if cube_hw is None:
+            return
+        model = self.mask_combo.model()
+        first_enabled = -1
+        for i in range(self.mask_combo.count()):
+            mask_hw = self._mask_hw(str(self.mask_combo.itemData(i) or ""))
+            if mask_hw is None or mask_hw == cube_hw:
+                if first_enabled < 0:
+                    first_enabled = i
+                continue
+            item = model.item(i) if hasattr(model, "item") else None
+            if item is not None:
+                item.setEnabled(False)
+                item.setToolTip(
+                    f"尺寸 {mask_hw[0]}×{mask_hw[1]} 与当前立方体 "
+                    f"{cube_hw[0]}×{cube_hw[1]} 不一致，无法用于切图"
+                )
+        if first_enabled > 0:
+            current = model.item(self.mask_combo.currentIndex()) if hasattr(model, "item") else None
+            if current is not None and not current.isEnabled():
+                self.mask_combo.setCurrentIndex(first_enabled)
 
     # --------------------------------------------------------------- params
     def _class_map(self) -> dict[str, str]:

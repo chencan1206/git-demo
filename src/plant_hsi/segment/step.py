@@ -223,15 +223,23 @@ class ConnectedComponentsStep(Step):
     ) -> list[ArtifactRef]:
         if len(inputs) < 1:
             raise ValueError("expected at least a MASK input")
+        if not any(a.kind == ArtifactKind.MASK for a in inputs):
+            got = [a.kind.value for a in inputs]
+            raise ValueError(
+                "segment.connected_components 需要一个 MASK 输入（分割掩膜或标签图），"
+                f"实际收到 {got}；请把掩膜放在输入列表里"
+            )
 
-        mask_art = inputs[0]
+        mask_art = next(a for a in inputs if a.kind == ArtifactKind.MASK)
         mask_dir = mask_art.resolve(project_root)
         mask_arr = np.asarray(zarr.open_array(str(mask_dir), mode="r")[:]).astype(np.uint8)
+        if mask_arr.ndim != 2:
+            raise ValueError(f"掩膜必须是二维 (H, W)，实际形状 {mask_arr.shape}")
 
         # Optional CUBE for mean spectra
         cube: np.ndarray | None = None
         wl: list[float] | None = None
-        for art in inputs[1:]:
+        for art in inputs:
             if art.kind == ArtifactKind.CUBE:
                 cube, wl = _read_cube(art, project_root)
                 break
