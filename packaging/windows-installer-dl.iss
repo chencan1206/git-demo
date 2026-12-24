@@ -30,8 +30,6 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ArchitecturesAllowed=x64compatible
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-; 解压后约 2.5 GB，安装时提示需要的磁盘空间
-ExtraDiskSpaceRequired=0
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

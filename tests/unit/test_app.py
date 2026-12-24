@@ -8,6 +8,15 @@ import sys
 from pathlib import Path
 
 
+def test_version_matches_pyproject() -> None:
+    """``__version__`` 与 pyproject 必须同步，否则 About 会显示旧版本号。"""
+    from plant_hsi import __version__
+
+    root = Path(__file__).resolve().parents[2]
+    text = (root / "pyproject.toml").read_text(encoding="utf-8")
+    assert f'version = "{__version__}"' in text
+
+
 def test_app_headless_runs() -> None:
     """Running ``python -m plant_hsi`` without a Qt install returns 0 and
     prints a friendly headless message instead of crashing."""

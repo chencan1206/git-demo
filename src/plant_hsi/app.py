@@ -107,7 +107,14 @@ def main() -> int:
     # so the process can be used as a smoke test.
     if _headless_platform:
         log.info("offscreen mode — MainWindow instantiated, quitting cleanly")
-        print(f"PHS Studio v{__version__} self-test OK (offscreen)")
+        # 把可选依赖状态打进冒烟输出，CI 才能验证 DL 版真的装进了 PyTorch。
+        try:
+            import torch
+
+            torch_state = f"torch {torch.__version__}"
+        except Exception:  # noqa: BLE001 — optional dependency
+            torch_state = "torch not installed"
+        print(f"PHS Studio v{__version__} self-test OK (offscreen); {torch_state}")
         window.close()
         app.quit()
         return 0

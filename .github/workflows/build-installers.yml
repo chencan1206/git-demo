@@ -118,13 +118,25 @@ jobs:
       - name: Generate icons
         run: python packaging/make_icon.py
 
+      - name: DL unit tests (torch available here only)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pip install pytest
+          python -m pytest tests/unit/test_dc2net.py tests/unit/test_dl_train.py tests/unit/test_dl_ui.py tests/unit/test_explain.py tests/unit/test_predict_map.py -q
+
       - name: Build DL one-dir bundle
         env:
           PHS_DL: "1"
         run: python -m PyInstaller --noconfirm --clean --distpath dist --workpath build/pyinstaller-dl packaging/phs.spec
 
-      - name: Smoke test frozen app (GUI + e2e)
-        run: python scripts/smoke_test.py --e2e
+      - name: Smoke test frozen app (GUI + e2e + torch present)
+        shell: pwsh
+        run: |
+          python scripts/smoke_test.py --e2e
+          $out = & "dist\PHS-Studio\PHS-Studio.exe" --self-test 2>&1 | Out-String
+          Write-Host $out
+          if ($out -notmatch "torch \d") { throw "DL bundle does not expose PyTorch" }
 
       - name: Build DL installer (Inno Setup)
         shell: pwsh
